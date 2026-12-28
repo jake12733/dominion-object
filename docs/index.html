@@ -4,55 +4,129 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Dominion Object</title>
-<meta name="theme-color" content="#14161c">
+<meta name="theme-color" content="#070708">
 <meta name="description" content="글이나 사진으로 텍스처가 입혀진 3D 모델을 만듭니다">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&display=swap">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <script type="module" src="https://cdn.jsdelivr.net/npm/@google/model-viewer@4.0.0/dist/model-viewer.min.js"></script>
 <style>
-:root { --bg:#14161c; --card:#1d2029; --line:#2c303c; --text:#eceef3; --dim:#9aa1b2; --gold:#e6b44c; --red:#ff6b6b; }
+/* Dominion 테마 (Dominion 첫 화면 index.html 의 :root 값과 같음): 메탈 블랙 + 메탈 골드, 움직이는 검은 대리석(marble.js), Cinzel 글자 */
+:root {
+  --ink:#ECE6D8; --ink-2:#A9A293; --ink-3:#716C62;
+  --gold:#D4AF5A; --gold-hi:#F5E2A8; --gold-lo:#8A6A2B;
+  --metal-gold:linear-gradient(100deg,#A8833A 0%,#DDBB68 16%,#FFF1C4 30%,#CFA24B 46%,#F0D68C 62%,#AE8738 80%,#E6CA82 92%,#A8833A 100%);
+  --gold-plate:linear-gradient(180deg,#F7E6AE 0%,#D6B05B 46%,#A9822F 54%,#E5C77B 100%);
+  --edge:linear-gradient(135deg,rgba(245,226,168,.85),rgba(138,106,43,.22) 26%,rgba(212,175,90,.10) 55%,rgba(245,226,168,.5) 84%,rgba(138,106,43,.35));
+  --serif:"Cinzel","Noto Serif KR",Georgia,serif;
+  --sans:"Noto Sans KR","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+  --ok:#D4AF5A; --ask:#E3A54A; --stop:#D0675C;
+  color-scheme:dark;
+}
 * { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Malgun Gothic",sans-serif; padding-bottom:env(safe-area-inset-bottom); }
-header { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; }
-header b { font-size:17px; letter-spacing:.3px; } header b span { color:var(--gold); }
-#dot { width:9px; height:9px; border-radius:50%; background:#555; } #dot.on { background:#4cd37a; } #dot.wait { background:var(--gold); }
-#state { color:var(--dim); font-size:13px; } #install { margin-left:auto; }
-nav { display:flex; gap:6px; padding:10px 16px 0; }
-nav button { flex:1; } nav button.on { background:var(--gold); color:#111; border-color:var(--gold); }
-main { max-width:860px; margin:0 auto; padding:14px 16px 40px; }
-section { display:none; } section.on { display:block; }
-button, .btn { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font:inherit; cursor:pointer; }
-button.main { background:var(--gold); color:#111; border-color:var(--gold); font-weight:600; }
-button:disabled { opacity:.45; cursor:default; }
-textarea, input[type=text], input[type=password], input[type=number] { width:100%; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:11px 12px; font:inherit; }
-textarea { min-height:78px; resize:vertical; }
-.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0; }
+html { background:#070708; }
+body { margin:0; min-height:100vh; background:transparent; color:var(--ink); font:15px/1.55 var(--sans); -webkit-font-smoothing:antialiased; padding-bottom:env(safe-area-inset-bottom); }
+body::after { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
+  background:radial-gradient(1100px 650px at 15% -12%,rgba(255,240,210,.035),transparent 62%),radial-gradient(900px 600px at 112% 118%,rgba(212,175,90,.07),transparent 60%),radial-gradient(ellipse at center,transparent 52%,rgba(0,0,0,.6) 100%); }
+/* 머리줄: 문장 + 금빛 DOMINION, 아래 금 실선 */
+header { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:10px; padding:12px 16px 11px; background:linear-gradient(180deg,rgba(7,7,8,.94),rgba(7,7,8,.72)); -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+header::after { content:""; position:absolute; left:0; right:0; bottom:0; height:1px; background:linear-gradient(90deg,transparent,rgba(212,175,90,.5) 18%,rgba(255,241,196,.95) 50%,rgba(212,175,90,.5) 82%,transparent); }
+.brand { display:flex; align-items:center; gap:12px; min-width:0; flex:1; }
+.brand .em { width:42px; height:42px; flex:none; filter:drop-shadow(0 0 12px rgba(212,175,90,.3)); }
+.word { font:600 22px/1 var(--serif); letter-spacing:.34em; white-space:nowrap; filter:drop-shadow(0 2px 6px rgba(0,0,0,.9)); }
+.gold-text { background:var(--metal-gold); background-size:240% 100%; -webkit-background-clip:text; background-clip:text; color:transparent; }
+.shine { animation:shine 10s linear infinite; }
+@keyframes shine { from { background-position:0% 50%; } to { background-position:240% 50%; } }
+.sub { margin-top:6px; font:600 10.5px/1 var(--serif); letter-spacing:.42em; color:var(--gold); white-space:nowrap; }
+.sub i { font:normal 11px/1 var(--sans); letter-spacing:.1em; color:var(--ink-3); margin-left:4px; }
+.chip { display:inline-flex; align-items:center; gap:8px; padding:7px 13px; border-radius:999px; font-size:12px; color:var(--ink-2); white-space:nowrap;
+  background:linear-gradient(180deg,rgba(28,28,32,.75),rgba(8,8,10,.8)); box-shadow:inset 0 0 0 1px rgba(212,175,90,.24),inset 0 1px 0 rgba(255,255,255,.06); }
+#dot { width:8px; height:8px; border-radius:50%; flex:none; background:var(--ink-3); }
+#dot.on { background:var(--ok); box-shadow:0 0 8px rgba(212,175,90,.85); } #dot.wait { background:var(--ask); box-shadow:0 0 8px rgba(227,165,74,.6); }
+/* 보기 바꾸기: 금판 알약 */
+nav { display:flex; gap:4px; width:max-content; max-width:calc(100% - 32px); margin:16px auto 0; padding:4px; border-radius:999px;
+  background:linear-gradient(180deg,rgba(28,28,32,.75),rgba(8,8,10,.8)); box-shadow:inset 0 0 0 1px rgba(212,175,90,.24),inset 0 1px 0 rgba(255,255,255,.06); }
+nav button { border:0; background:none; box-shadow:none; color:var(--ink-2); padding:8px 24px; font-size:13px; letter-spacing:.08em; }
+nav button:hover { color:var(--gold-hi); }
+nav button.on { color:#1d1607; background:var(--gold-plate); font-weight:700; box-shadow:inset 0 1px 0 rgba(255,255,255,.6); }
+main { max-width:880px; margin:0 auto; padding:16px 16px 48px; }
+/* 메탈 블랙 판 + 금 테 (대리석이 은은히 비침) */
+section { display:none; position:relative; border-radius:16px; padding:18px;
+  background:linear-gradient(180deg,rgba(255,255,255,.065),rgba(255,255,255,0) 32%),repeating-linear-gradient(90deg,rgba(255,255,255,.016) 0 1px,transparent 1px 3px),linear-gradient(150deg,rgba(20,18,16,.86),rgba(6,5,5,.93));
+  box-shadow:0 26px 50px -28px rgba(0,0,0,.95),inset 0 1px 0 rgba(255,255,255,.08),inset 0 -1px 0 rgba(0,0,0,.6); }
+section::before { content:""; position:absolute; inset:0; border-radius:inherit; padding:1px; background:var(--edge); pointer-events:none;
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask-composite:exclude; }
+section.on { display:block; }
+.eyebrow { margin:0 0 14px; font:600 12px/1 var(--serif); letter-spacing:.38em; color:var(--gold); }
+.eyebrow i { font:normal 12px/1 var(--sans); letter-spacing:.06em; color:var(--ink-3); margin-left:6px; }
+/* 단추: 기본은 검은 유리 + 금 테, 주 단추는 금판 */
+button, .btn { font:inherit; font-size:14px; color:var(--ink); background:linear-gradient(180deg,rgba(32,31,34,.9),rgba(10,10,12,.92)); border:1px solid rgba(212,175,90,.28); border-radius:999px; padding:10px 18px; cursor:pointer; transition:.2s; }
+button:hover, .btn:hover { color:var(--gold-hi); border-color:rgba(245,226,168,.6); }
+button.main { color:#1d1607; background:var(--gold-plate); border-color:rgba(245,226,168,.7); font-weight:700; box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 6px 18px -8px rgba(212,175,90,.6); }
+button.main:hover { color:#1d1607; filter:brightness(1.06); }
+button:disabled { opacity:.45; cursor:default; filter:none; }
+textarea, input[type=text], input[type=password], input[type=number] { width:100%; color:var(--ink); background:rgba(0,0,0,.45); border:1px solid rgba(212,175,90,.22); border-radius:12px; padding:12px 14px; font:inherit; transition:.2s; }
+textarea::placeholder, input::placeholder { color:var(--ink-3); }
+textarea:focus, input:focus { outline:none; border-color:rgba(245,226,168,.6); box-shadow:0 0 0 3px rgba(212,175,90,.12); }
+textarea { min-height:84px; resize:vertical; line-height:1.6; }
+.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0; }
 .row > .grow { flex:1; }
-.hint { color:var(--dim); font-size:13px; }
-#prog { margin:12px 0; display:none; } #prog.on { display:block; }
-.bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:6px; } .bar i { display:block; height:100%; width:0; background:var(--gold); transition:width .4s; }
-.grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin:10px 0; }
-.grid img { width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; border:3px solid transparent; cursor:pointer; background:#222; }
-.grid img.sel { border-color:var(--gold); }
-#en { color:var(--dim); font-size:12px; margin:4px 0; }
-model-viewer { width:100%; height:min(70vh,520px); background:radial-gradient(#2a2e3a,#15171d); border-radius:14px; --poster-color:transparent; }
-.seg button { padding:8px 12px; } .seg button.on { border-color:var(--gold); color:var(--gold); }
-.lib { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
-.lib div { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; cursor:pointer; }
+.hint { color:var(--ink-2); font-size:13px; }
+a { color:var(--gold-hi); }
+#prog { margin:14px 0; display:none; } #prog.on { display:block; }
+#stage { color:var(--gold-hi); }
+.bar { height:6px; margin-top:8px; border-radius:3px; overflow:hidden; background:rgba(0,0,0,.5); box-shadow:inset 0 0 0 1px rgba(212,175,90,.2); }
+.bar i { display:block; height:100%; width:0; background:var(--metal-gold); background-size:240% 100%; animation:shine 3s linear infinite; transition:width .4s; }
+.grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin:12px 0; }
+.grid img { width:100%; aspect-ratio:1; object-fit:cover; border-radius:12px; cursor:pointer; background:#111; border:1px solid rgba(212,175,90,.18); transition:.2s; }
+.grid img:hover { border-color:rgba(245,226,168,.5); }
+.grid img.sel { border-color:var(--gold-hi); box-shadow:0 0 0 1px var(--gold-hi),0 0 22px rgba(212,175,90,.45); }
+#en { color:var(--ink-3); font-size:12px; margin:4px 0; }
+/* 3D 무대: 검은 대리석 위 금빛 조명 */
+model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-color:transparent;
+  background:radial-gradient(ellipse at 50% 60%,rgba(84,63,22,.5) 0%,rgba(26,20,10,.84) 45%,rgba(5,5,6,.94) 100%);
+  box-shadow:inset 0 0 70px rgba(212,175,90,.10),inset 0 0 0 1px rgba(212,175,90,.4),0 0 24px rgba(212,175,90,.08); }
+.seg button.on { color:var(--gold-hi); border-color:rgba(245,226,168,.75); background:rgba(212,175,90,.12); }
+#title { color:var(--gold-hi); font-weight:600; }
+.lib { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
+.lib div { border-radius:12px; overflow:hidden; cursor:pointer; background:rgba(0,0,0,.4); border:1px solid rgba(212,175,90,.2); transition:.2s; }
+.lib div:hover { border-color:rgba(245,226,168,.6); box-shadow:0 0 18px rgba(212,175,90,.2); }
 .lib img { width:100%; aspect-ratio:1; object-fit:cover; display:block; }
-.lib p { margin:6px 8px 8px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-#err { color:var(--red); white-space:pre-wrap; }
-#qr img { width:220px; background:#fff; padding:10px; border-radius:10px; }
+.lib p { margin:7px 9px 9px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#err { color:var(--stop); white-space:pre-wrap; }
+#qr img { width:220px; background:#fff; padding:10px; border-radius:12px; }
 .hide { display:none !important; }
+@media (max-width:560px) { header { gap:8px; padding:10px 12px 9px; } .brand { gap:9px; } .brand .em { width:34px; height:34px; } .word { font-size:16px; letter-spacing:.22em; } .sub { font-size:9.5px; letter-spacing:.34em; margin-top:5px; } .sub i { display:none; }
+  .chip { padding:6px 10px; font-size:11.5px; } #install { padding:7px 12px; font-size:12.5px; } nav button { padding:8px 18px; } main { padding:12px 10px 40px; } section { padding:14px; } }
+@media (prefers-reduced-motion:reduce) { .shine, .bar i { animation:none; } }
 </style>
 </head>
 <body>
-<header><div id="dot"></div><b>Dominion <span>Object</span></b><span id="state">연결 전</span><button id="install" class="hide">앱 설치</button></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="64" y2="64"><stop offset="0" stop-color="#8A6A2B"/><stop offset=".24" stop-color="#E9CD86"/><stop offset=".42" stop-color="#FFF3CF"/><stop offset=".58" stop-color="#C99C45"/><stop offset=".8" stop-color="#F0D68C"/><stop offset="1" stop-color="#8A6A2B"/></linearGradient>
+<linearGradient id="ct" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF3CF"/><stop offset="1" stop-color="#E2BE6E"/></linearGradient>
+<linearGradient id="cl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D9B460"/><stop offset="1" stop-color="#94702C"/></linearGradient>
+<linearGradient id="cr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#A9822F"/><stop offset="1" stop-color="#5A4118"/></linearGradient></defs><symbol id="emblem" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30.5" fill="none" stroke="url(#g)" stroke-width="1.3"/>
+<circle cx="32" cy="32" r="26" fill="none" stroke="url(#g)" stroke-width=".6" opacity=".75"/>
+<path stroke="url(#g)" stroke-width="1.1" stroke-linecap="round" fill="none" d="M32 5.4V2M58.6 32H62M32 58.6V62M5.4 32H2M45.6 8.4l1.1-1.9M55.6 18.4l1.9-1.1M55.6 45.6l1.9 1.1M45.6 55.6l1.1 1.9M18.4 55.6l-1.1 1.9M8.4 45.6l-1.9 1.1M8.4 18.4l-1.9-1.1M18.4 8.4l-1.1-1.9"/>
+<path d="M26.6 16.2l1.5-4.6 2.2 2.6 1.7-3.8 1.7 3.8 2.2-2.6 1.5 4.6z" fill="url(#g)"/>
+<path d="M32 20.6l11 6-11 6-11-6z" fill="url(#ct)"/>
+<path d="M21 26.6l11 6V45l-11-6z" fill="url(#cl)"/>
+<path d="M43 26.6l-11 6V45l11-6z" fill="url(#cr)"/>
+<path d="M21 26.6l11 6 11-6M32 32.6V45" fill="none" stroke="#FFF3CF" stroke-opacity=".55" stroke-width=".4" stroke-linejoin="round"/>
+<path d="M32 49.2l1.7 1.7-1.7 1.7-1.7-1.7z" fill="url(#g)"/></symbol></svg>
+<header>
+  <div class="brand"><svg class="em" aria-hidden="true"><use href="#emblem"/></svg>
+    <div><div class="word gold-text shine">DOMINION</div><div class="sub">OBJECT<i>3D 제작실</i></div></div></div>
+  <span class="chip"><i id="dot"></i><span id="state">연결 전</span></span>
+  <button id="install" class="hide">앱 설치</button>
+</header>
 <nav><button data-t="make" class="on">만들기</button><button data-t="lib">보관함</button><button data-t="set">설정</button></nav>
 <main>
 <section id="make" class="on">
+  <p class="eyebrow">FORGE<i>글이나 사진으로 3D 만들기</i></p>
   <textarea id="prompt" placeholder="무엇을 만들까요? 예: 늑대 룬이 새겨진 바이킹 도끼, 금 장식 보물 상자, 귀여운 고양이 화분"></textarea>
   <div class="row">
     <button class="main" id="go">그림 4장 만들기</button>
@@ -75,8 +149,9 @@ model-viewer { width:100%; height:min(70vh,520px); background:radial-gradient(#2
       <button data-x="glb">GLB</button><button data-x="usdz">USDZ (아이폰)</button><button data-x="obj">OBJ (모양만)</button><button data-x="stl">STL (3D 프린트)</button></div>
   </div>
 </section>
-<section id="lib"><div class="lib" id="libList"></div><p class="hint" id="libEmpty">아직 만든 모델이 없습니다.</p></section>
+<section id="lib"><p class="eyebrow">ARCHIVE<i>보관함</i></p><div class="lib" id="libList"></div><p class="hint" id="libEmpty">아직 만든 모델이 없습니다.</p></section>
 <section id="set">
+  <p class="eyebrow">SETTINGS<i>서버 연결</i></p>
   <p class="hint">GPU 서버(RunPod 서버리스) 연결 정보입니다. 이 기기 안에만 저장됩니다.</p>
   <div class="row"><input id="ep" type="text" placeholder="엔드포인트 ID" class="grow"></div>
   <div class="row"><input id="key" type="password" placeholder="API 키" class="grow"></div>
@@ -84,7 +159,7 @@ model-viewer { width:100%; height:min(70vh,520px); background:radial-gradient(#2
   <div id="setMsg" class="hint"></div>
   <div id="qr" class="row"></div>
   <p class="hint">처음 만들 때는 서버가 깨어나느라 1~2분 더 걸립니다. 쉬는 서버는 몇 분 뒤 저절로 꺼져서 돈이 들지 않습니다.</p>
-  <p class="hint">앱 받기: <a href="https://github.com/jake12733/dominion-object/releases/latest/download/dominion-object.apk" style="color:var(--gold)">안드로이드 APK</a> · PC는 크롬·엣지에서 위 [앱 설치] · 아이폰은 사파리 공유 → 홈 화면에 추가</p>
+  <p class="hint">앱 받기: <a href="https://github.com/jake12733/dominion-object/releases/latest/download/dominion-object.apk">안드로이드 APK</a> · PC는 크롬·엣지에서 위 [앱 설치] · 아이폰은 사파리 공유 → 홈 화면에 추가</p>
 </section>
 </main>
 <script>
@@ -230,6 +305,9 @@ let deferred = null;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; $('#install').classList.remove('hide'); });
 $('#install').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('#install').classList.add('hide'); };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+// 3D 보기가 화면에 있는 동안은 대리석 배경을 멈춰 그래픽카드를 모델에 씀 (폰 배터리)
+new IntersectionObserver(([e]) => { window.MARBLE_PAUSE = e.isIntersecting; }).observe($('#mv'));
 </script>
+<script src="marble.js" defer></script>
 </body>
 </html>
