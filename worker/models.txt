@@ -1,0 +1,8 @@
+text_encoders/qwen_3_4b.safetensors
+vae/ae.safetensors
+diffusion_models/z_image_turbo_bf16.safetensors
+clip_vision/dino_v3_L_naf_fp32.safetensors
+vae/trellis_2_shape_vae_bf16.safetensors
+vae/trellis_2_texture_vae_bf16.safetensors
+background_removal/birefnet.safetensors
+diffusion_models/trellis_2_bf16.safetensors
