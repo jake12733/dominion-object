@@ -65,14 +65,14 @@ model-viewer { width:100%; height:min(70vh,520px); background:radial-gradient(#2
   <div id="cands" class="hide">
     <div id="en"></div>
     <div class="grid" id="grid"></div>
-    <div class="row seg" id="qual"><button data-q="fast" class="on">빠르게 (약 2분)</button><button data-q="high">고품질 (약 4분)</button></div>
+    <div class="row seg" id="qual"><button data-q="fast" class="on">빠르게 (1~2분)</button><button data-q="high">고품질 (2~3분)</button></div>
     <div class="row"><button class="main" id="to3d" disabled>이 그림으로 3D 만들기</button><button id="again">다른 그림 4장</button></div>
   </div>
   <div id="view" class="hide">
     <model-viewer id="mv" camera-controls auto-rotate shadow-intensity="1" exposure="1.05" environment-image="neutral" ar ar-modes="webxr scene-viewer quick-look" touch-action="pan-y"></model-viewer>
     <div class="row"><b id="title" class="grow"></b><span id="meta" class="hint"></span></div>
     <div class="row"><span class="hint">높이(m)</span><input id="h" type="number" min="0" step="0.05" placeholder="그대로" style="width:110px">
-      <button data-x="glb">GLB</button><button data-x="usdz">USDZ (아이폰)</button><button data-x="obj">OBJ</button><button data-x="stl">STL (3D 프린트)</button></div>
+      <button data-x="glb">GLB</button><button data-x="usdz">USDZ (아이폰)</button><button data-x="obj">OBJ (모양만)</button><button data-x="stl">STL (3D 프린트)</button></div>
   </div>
 </section>
 <section id="lib"><div class="lib" id="libList"></div><p class="hint" id="libEmpty">아직 만든 모델이 없습니다.</p></section>
@@ -84,6 +84,7 @@ model-viewer { width:100%; height:min(70vh,520px); background:radial-gradient(#2
   <div id="setMsg" class="hint"></div>
   <div id="qr" class="row"></div>
   <p class="hint">처음 만들 때는 서버가 깨어나느라 1~2분 더 걸립니다. 쉬는 서버는 몇 분 뒤 저절로 꺼져서 돈이 들지 않습니다.</p>
+  <p class="hint">앱 받기: <a href="https://github.com/jake12733/dominion-object/releases/latest/download/dominion-object.apk" style="color:var(--gold)">안드로이드 APK</a> · PC는 크롬·엣지에서 위 [앱 설치] · 아이폰은 사파리 공유 → 홈 화면에 추가</p>
 </section>
 </main>
 <script>
