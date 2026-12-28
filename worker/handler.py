@@ -149,6 +149,10 @@ def handler(job):
     inp = job.get("input") or {}
     mode = inp.get("mode", "warm")
     try:
+        try:
+            api("/system_stats")
+        except Exception:
+            yield {"type": "stage", "name": "서버 켜는 중 (처음 한 번, 1분 안팎)"}
         ready()
         if mode == "warm":
             yield {"type": "ready"}
