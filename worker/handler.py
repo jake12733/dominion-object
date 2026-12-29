@@ -59,7 +59,7 @@ QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12,
            # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
            "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str}
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool}
 
 
 def api(path, body=None):
@@ -355,6 +355,102 @@ def rotate_glb(b, yaw):
     return struct.pack("<III", 0x46546C67, 2, 20 + len(js) + len(rest)) + struct.pack("<II", len(js), 0x4E4F534A) + js + rest
 
 
+def _pp_raster(xy, F, W, H):
+    """삼각형들을 W x H 칸에 찍는다 (numpy 한 번에). 돌려줌: 삼각형 번호, x, y, 무게중심 좌표 3개"""
+    import numpy as np
+    a, b, c = xy[F[:, 0]], xy[F[:, 1]], xy[F[:, 2]]
+    det = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    lo = np.floor(np.minimum(np.minimum(a, b), c) - 0.5).astype(np.int64); hi = np.ceil(np.maximum(np.maximum(a, b), c) - 0.5).astype(np.int64)
+    lo = np.maximum(lo, 0); hi = np.minimum(hi, [W - 1, H - 1]); w = hi[:, 0] - lo[:, 0] + 1; h = hi[:, 1] - lo[:, 1] + 1
+    ok = (np.abs(det) > 1e-9) & (w > 0) & (h > 0); T = np.nonzero(ok)[0]; n = (w * h)[T]
+    out = []
+    # 메모리를 아끼려고 800만 칸씩 나눠서
+    cut = np.searchsorted(np.cumsum(n), np.arange(8_000_000, n.sum() + 8_000_000, 8_000_000)) + 1; s = 0
+    for e in cut:
+        t, m = T[s:e], n[s:e]; s = e
+        if not len(t):
+            continue
+        i = np.repeat(t, m); k = np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m); x = lo[i, 0] + k % w[i]; y = lo[i, 1] + k // w[i]
+        px, py = x + 0.5, y + 0.5; d = det[i]
+        w1 = ((px - a[i, 0]) * (c[i, 1] - a[i, 1]) - (py - a[i, 1]) * (c[i, 0] - a[i, 0])) / d
+        w2 = ((b[i, 0] - a[i, 0]) * (py - a[i, 1]) - (b[i, 1] - a[i, 1]) * (px - a[i, 0])) / d
+        w0 = 1 - w1 - w2; q = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        out.append([v[q] for v in (i, x, y, w0, w1, w2)])
+    return [np.concatenate(v) for v in zip(*out)]
+
+
+def _pp_box(I, r):
+    """(2r+1) 칸 네모 평균 (누적합)"""
+    import numpy as np
+    P = np.pad(I, [(r + 1, r), (r + 1, r)] + [(0, 0)] * (I.ndim - 2), mode="edge").cumsum(0, dtype=np.float64).cumsum(1); k = 2 * r + 1
+    return (P[k:, k:] - P[:-k, k:] - P[k:, :-k] + P[:-k, :-k]) / (k * k)
+
+
+def _pp_sample(I, u, v):
+    """그림 I 를 칸 번호 (u, v) 에서 부드럽게 읽음 (칸 가운데가 정수)"""
+    import numpy as np
+    h, w = I.shape[:2]; u = np.clip(u, 0, w - 1.001); v = np.clip(v, 0, h - 1.001); x, y = u.astype(np.int64), v.astype(np.int64); fx, fy = u - x, v - y
+    if I.ndim == 3:
+        fx, fy = fx[:, None], fy[:, None]
+    return (I[y, x] * (1 - fx) + I[y, x + 1] * fx) * (1 - fy) + (I[y + 1, x] * (1 - fx) + I[y + 1, x + 1] * fx) * fy
+
+
+def _pp_smooth(x, a, b):
+    import numpy as np
+    t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
+
+
+def photo_paint(glb, crop, mask, fov, q=90):
+    """Pixal3D 결과는 자른 사진과 픽셀이 맞는다(카메라: +Z 쪽, 거리 0.5/tan(fov/2)). 사진에 보이는 면에는 사진 색을 그대로 입히고,
+    안 보이는 면은 만들어진 색을 사진 쪽으로 맞춰 이음매를 부드럽게 잇는다. crop: HxWx3 float(0~255), mask: HxW 0~1, fov: 도"""
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt, maximum_filter, minimum_filter
+    j, binc = _og_glb(glb); pr = j["meshes"][0]["primitives"][0]; at = pr["attributes"]
+    P = _og_acc(j, binc, at["POSITION"]).astype(np.float64); N = _og_acc(j, binc, at["NORMAL"]).astype(np.float64); UV = _og_acc(j, binc, at["TEXCOORD_0"]).astype(np.float64)
+    F = _og_acc(j, binc, pr["indices"]).reshape(-1, 3).astype(np.int64)
+    ti = j["materials"][pr.get("material", 0)]["pbrMetallicRoughness"]["baseColorTexture"]["index"]; bv = j["bufferViews"][j["images"][j["textures"][ti]["source"]]["bufferView"]]
+    o = bv.get("byteOffset", 0); tex = np.asarray(Image.open(io.BytesIO(binc[o:o + bv["byteLength"]])).convert("RGB"), np.float32); H, W = tex.shape[:2]
+    R = crop.shape[0]; tn = math.tan(math.radians(fov) / 2); d = 0.5 / tn; fpx = R / (2 * tn)
+    proj = lambda p: (fpx * p[:, 0] / (d - p[:, 2]) + R / 2, -fpx * p[:, 1] / (d - p[:, 2]) + R / 2, d - p[:, 2])
+    # 1) 카메라에서 본 깊이 그림
+    u, v, z = proj(P); t, x, y, w0, w1, w2 = _pp_raster(np.stack([u + 0.5, v + 0.5], 1), F, R, R)
+    zz = z[F[t, 0]] * w0 + z[F[t, 1]] * w1 + z[F[t, 2]] * w2; Z = np.full(R * R, np.inf); np.minimum.at(Z, y * R + x, zz); Z = Z.reshape(R, R)
+    sil = np.isfinite(Z); iou = (sil & (mask > 0.5)).sum() / max(1, (sil | (mask > 0.5)).sum())
+    Zf = np.where(sil, Z, 9.0); jump = maximum_filter(Zf, 7) - minimum_filter(Zf, 7)  # 깊이가 뚝 끊기는 곳(팔과 몸 사이 등)은 사진을 믿지 않음
+    # 2) 텍스처 칸마다 3D 자리와 법선
+    t, x, y, w0, w1, w2 = _pp_raster(UV * [W, H], F, W, H); f = F[t]; w0, w1, w2 = w0[:, None], w1[:, None], w2[:, None]
+    p = P[f[:, 0]] * w0 + P[f[:, 1]] * w1 + P[f[:, 2]] * w2; n = N[f[:, 0]] * w0 + N[f[:, 1]] * w1 + N[f[:, 2]] * w2; n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-9
+    u, v, z = proj(p); view_ = np.array([0, 0, d]) - p; view_ /= np.linalg.norm(view_, axis=1, keepdims=True); cos = (n * view_).sum(1)
+    ui, vi = np.clip(np.round(u).astype(int), 0, R - 1), np.clip(np.round(v).astype(int), 0, R - 1)
+    seen = z <= Zf[vi, ui] + 0.012
+    edge = distance_transform_edt(mask > 0.9)  # 윤곽에서 몇 칸 안쪽인지
+    wt = seen * _pp_smooth(cos, 0.2, 0.5) * _pp_smooth(edge[vi, ui], 2, 9) * (1 - _pp_smooth(jump[vi, ui], 0.03, 0.08))
+    ph = _pp_sample(crop.astype(np.float32), u, v); gen = tex[y, x]
+    # 3) 만들어진 색을 사진 색에 맞춤(보이는 면에서 잰 채널별 비율을 전체에)
+    g = wt > 0.8; gain = np.ones(3)
+    if g.sum() > 5000:
+        A, B = _pp_sample(_pp_box(crop, 8), u[g], v[g]), gen[g]; gain = np.clip(np.median(A, 0) / (np.median(B, 0) + 1), 0.75, 1.35)
+    base = np.clip(gen * gain, 0, 255); out = np.clip(tex * gain, 0, 255); wt = wt[:, None]; out[y, x] = base * (1 - wt) + ph * wt
+    # 4) 조각 바깥 여백을 가장 가까운 칸 색으로 채움 (작게 볼 때 이음매에 옛 색이 비치지 않게)
+    ok = np.zeros((H, W), bool); ok[y, x] = True; dist, (iy, ix) = distance_transform_edt(~ok, return_indices=True); fill = (~ok) & (dist < 24); out[fill] = out[iy[fill], ix[fill]]
+    info = {"iou": round(float(iou), 3), "covered": round(float((wt > 0.5).mean()), 3), "gain": [round(float(k), 3) for k in gain], "fov": round(float(fov), 1)}
+    return glb_set_base(glb, out.astype(np.uint8), q), info
+
+
+def glb_set_base(b, img, q=90):
+    """GLB 의 바탕색 그림만 바꿔 끼움 (모양·다른 맵은 그대로)"""
+    jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); o = 20 + jl; bl = struct.unpack_from("<I", b, o)[0]; binc = b[o + 8:o + 8 + bl]
+    m = next(m for m in j["materials"] if "baseColorTexture" in m.get("pbrMetallicRoughness", {})); im = j["images"][j["textures"][m["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]]
+    buf = io.BytesIO(); Image.fromarray(img).save(buf, "JPEG", quality=q, optimize=True, subsampling=0); im["mimeType"] = "image/jpeg"
+    out = bytearray(); views = []
+    for i, v in enumerate(j["bufferViews"]):
+        s = v.get("byteOffset", 0); data = buf.getvalue() if i == im["bufferView"] else binc[s:s + v["byteLength"]]
+        out += b"\0" * (-len(out) % 4); nv = dict(v); nv["byteOffset"] = len(out); nv["byteLength"] = len(data); views.append(nv); out += data
+    out += b"\0" * (-len(out) % 4); j["bufferViews"] = views; j["buffers"][0]["byteLength"] = len(out)
+    js = json.dumps(j, separators=(",", ":")).encode(); js += b" " * (-len(js) % 4)
+    return struct.pack("<III", 0x46546C67, 2, 28 + len(js) + len(out)) + struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(out), 0x004E4942) + bytes(out)
+
+
 def engine_of(quality, tune, views):
     """어느 3D 모델로 만들지: pixal 은 사진 1장일 때만, 모델 파일이 볼륨에 있을 때만 (아니면 trellis)"""
     e = (tune or {}).get("engine") or QUALITY.get(quality, QUALITY["fast"]).get("engine")
@@ -418,6 +514,10 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         wf["210"]["inputs"].pop("normal_map", None); wf.pop("224", None)
     if extra is not None:  # 앞면 맞추기용: 배경 지운 앞 사진
         wf["700"] = {"class_type": "SaveImage", "inputs": {"images": ["312", 0], "filename_prefix": "dobj/crop"}}
+        if "242" in wf and q.get("paint", True):  # 사진 색 입히기용: 윤곽과 화각
+            wf["701"] = {"class_type": "MaskToImage", "inputs": {"mask": ["312", 1]}}
+            wf["702"] = {"class_type": "SaveImage", "inputs": {"images": ["701", 0], "filename_prefix": "dobj/mask"}}
+            wf["703"] = {"class_type": "PreviewAny", "inputs": {"source": ["242", 0]}}
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
         wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
     wf["322"]["inputs"]["filename_prefix"] = f"dobj/{name[:-4]}"
@@ -427,6 +527,8 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         else:
             if extra is not None and v.get("700", {}).get("images"):
                 extra["crop"] = view(v["700"]["images"][0])
+                if v.get("702", {}).get("images") and v.get("703", {}).get("text"):
+                    extra["mask"] = view(v["702"]["images"][0]); extra["fov"] = float(v["703"]["text"][0])
             yield "glb", glb_jpeg(view(v["322"]["3d"][0]), q.get("jpeg", 88)), p
 
 
@@ -446,8 +548,18 @@ def model(inp):
             yield {"type": "stage", "name": v, "p": p}
         else:
             glb, slow = v, p
-    orient = None
-    if want and extra.get("crop"):
+    orient = paint = None
+    if engine_of(inp.get("quality"), tune, views) == "pixal":  # 사진과 같은 자세로 나와서 앞면 찾기가 필요 없음 (+Z 가 앞)
+        orient = {"yaw": 0, "by": "pixal"}
+        if want and extra.get("mask"):
+            yield {"type": "stage", "name": "사진 색 입히는 중"}
+            try:
+                import numpy as np
+                t2 = time.time(); arr = lambda b, m: np.asarray(Image.open(io.BytesIO(b)).convert(m), np.float32)
+                glb, paint = photo_paint(glb, arr(extra["crop"], "RGB"), arr(extra["mask"], "L") / 255, extra["fov"]); paint["secs"] = round(time.time() - t2, 2)
+            except Exception as e:  # 입히기가 실패해도 원래 결과는 보낸다
+                paint = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+    elif want and extra.get("crop"):
         yield {"type": "stage", "name": "앞면 맞추는 중"}
         try:
             t2 = time.time(); yaw, conf = orient_yaw(glb, extra["crop"]); glb = rotate_glb(glb, yaw)
@@ -459,7 +571,7 @@ def model(inp):
         glb, packed = meshopt(glb)
     n = (len(base64.b64encode(glb)) + 949_999) // 950_000
     yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n, "pack": "meshopt" if packed else "",
-           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": engine_of(inp.get("quality"), tune, views), **HOST}
+           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": engine_of(inp.get("quality"), tune, views), "paint": paint, **HOST}
     yield from parts("glb", glb)
 
 
