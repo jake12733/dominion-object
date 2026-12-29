@@ -12,6 +12,7 @@ WF = json.load(open(f"{V}/workflows.json", encoding="utf-8"))
 READY = "/tmp/dobj_ready"
 CU130 = "/tmp/dobj_cu130"  # start.sh 가 torch cu130 으로 바꿨을 때만 생김 (GPU 로 모양 정리가 빨라 고해상도 요철 굽기를 켠다)
 GLTFPACK = f"{V}/bin/gltfpack"  # zeux/meshoptimizer gltfpack 1.3 (MIT)
+PIXAL = "/runpod-volume/models/diffusion_models/pixal3d_bf16.safetensors"  # TencentARC Pixal3D (MIT): 사진 픽셀을 3D 로 되쏘아 앞모습이 사진과 맞음. TRELLIS.2 와 뼈대·VAE 가 같아 모델과 조건 노드만 바꿈
 ENGINE = f"{V}/engine"  # 배경 엔진: compose.py, library.json, spec_prompt.md
 
 
@@ -58,7 +59,7 @@ QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12,
            # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
            "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float}
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str}
 
 
 def api(path, body=None):
@@ -354,6 +355,12 @@ def rotate_glb(b, yaw):
     return struct.pack("<III", 0x46546C67, 2, 20 + len(js) + len(rest)) + struct.pack("<II", len(js), 0x4E4F534A) + js + rest
 
 
+def engine_of(quality, tune, views):
+    """어느 3D 모델로 만들지: pixal 은 사진 1장일 때만, 모델 파일이 볼륨에 있을 때만 (아니면 trellis)"""
+    e = (tune or {}).get("engine") or QUALITY.get(quality, QUALITY["fast"]).get("engine")
+    return "pixal" if e == "pixal" and not views and os.path.exists(PIXAL) else "trellis"
+
+
 def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None):
     """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)
     views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)"""
@@ -372,6 +379,12 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     if q.get("sign") in ("sdf", "solid"):  # udf 는 안팎 두 겹 껍질이 남아 얼룩이 짐: solid 는 한 겹으로 닫음 (ComfyUI 공식 TRELLIS.2 틀과 같음)
         i = wf["241"]["inputs"]; [i.pop(k) for k in [k for k in i if k.startswith("sign_mode.")]]; i["sign_mode"] = q["sign"]
         i.update({"sign_mode.qef": False, "sign_mode.fill": max(0.0, min(1000.0, q.get("fill", 20.0)))} if q["sign"] == "solid" else {"sign_mode.qef": True, "sign_mode.manifold": False})
+    if engine_of(quality, tune, views) == "pixal":  # ComfyUI 공식 Pixal3D 틀과 같은 연결: MoGe 로 화각을 재고, 그 화각으로 사진을 되쏨
+        wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
+        wf["55"] = {"class_type": "LoadMoGeModel", "inputs": {"model_name": "moge_2_vitl_normal_fp16.safetensors"}}
+        wf["56"] = {"class_type": "MoGeInference", "inputs": {"moge_model": ["55", 0], "image": wf["299"]["inputs"]["image"], "resolution_level": 9, "fov_x_degrees": 0, "batch_size": 4, "force_projection": True, "apply_mask": True, "refine_steps": 3}}
+        wf["242"] = {"class_type": "MoGeGeometryToFOV", "inputs": {"moge_geometry": ["56", 0], "axis": "horizontal", "unit": "degrees"}}
+        wf["299"] = {"class_type": "Pixal3DConditioning", "inputs": dict(wf["299"]["inputs"], camera_angle_x=["242", 0])}
     pos = ["299", 0]
     if views:  # 앞 사진을 더 믿는다 (평균에서 front 배)
         wf["298"] = {"class_type": "ConditioningSetAreaStrength", "inputs": {"conditioning": pos, "strength": front}}
@@ -446,7 +459,7 @@ def model(inp):
         glb, packed = meshopt(glb)
     n = (len(base64.b64encode(glb)) + 949_999) // 950_000
     yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n, "pack": "meshopt" if packed else "",
-           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", **HOST}
+           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": engine_of(inp.get("quality"), tune, views), **HOST}
     yield from parts("glb", glb)
 
 
