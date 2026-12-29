@@ -59,7 +59,12 @@ QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12,
            # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
            "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "band": float, "grow": int, "hard": float, "blur": float, "blur_all": bool, "lr": bool, "flat": float, "unet": str, "hi": int}
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float}
+# 사진 1장은 Pixal3D 로 (2026-12-30, 물건 8개로 정함). fill: 틈 메우기(20 이면 곰 한 마리에 관통 구멍 137개, 3 이하면 컵 입구까지 막음),
+# hard: 윤곽을 딱 자름(흐린 테두리가 귀 뒤 검은 얼룩이 됨), blur: 모양 만들 때만 사진을 뭉갬(털·천 무늬가 울퉁불퉁 새겨지지 않게)
+# ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음, padding: 조각 사이 여백
+PX = dict(fill=5, hard=0.9, blur=3, ao=False, padding=8)
+PX_FAST = dict(steps=(12, 12, 5, 6), hi=512)  # high 말고 나머지: 걸음 수를 줄이고 요철용 모양도 512 로 (A40 에서 57초 -> 41초, 눈에 띄는 차이 없음)
 
 
 def api(path, body=None):
@@ -500,15 +505,16 @@ def stand_quat(glb):
 
 
 def engine_of(quality, tune, views):
-    """어느 3D 모델로 만들지: pixal 은 사진 1장일 때만, 모델 파일이 볼륨에 있을 때만 (아니면 trellis)"""
-    e = (tune or {}).get("engine") or QUALITY.get(quality, QUALITY["fast"]).get("engine")
-    return "pixal" if e == "pixal" and not views and os.path.exists(PIXAL) else "trellis"
+    """어느 3D 모델로 만들지: 사진 1장이면 pixal (모델 파일이 볼륨에 있을 때), 여러 장이거나 tune engine=trellis 면 trellis"""
+    return "pixal" if (tune or {}).get("engine") != "trellis" and not views and os.path.exists(PIXAL) else "trellis"
 
 
 def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None):
     """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)
     views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)"""
-    q = dict(QUALITY.get(quality, QUALITY["fast"]))
+    q = dict(QUALITY.get(quality, QUALITY["fast"])); px = engine_of(quality, tune, views) == "pixal"
+    if px:
+        q.update(PX, **({} if quality == "high" else PX_FAST))
     for k, v in (tune or {}).items():  # 시험용 손잡이 (정해진 이름 · 형식만)
         if k in TUNE:
             try:
@@ -523,28 +529,17 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     if q.get("sign") in ("sdf", "solid"):  # udf 는 안팎 두 겹 껍질이 남아 얼룩이 짐: solid 는 한 겹으로 닫음 (ComfyUI 공식 TRELLIS.2 틀과 같음)
         i = wf["241"]["inputs"]; [i.pop(k) for k in [k for k in i if k.startswith("sign_mode.")]]; i["sign_mode"] = q["sign"]
         i.update({"sign_mode.qef": False, "sign_mode.fill": max(0.0, min(1000.0, q.get("fill", 20.0)))} if q["sign"] == "solid" else {"sign_mode.qef": True, "sign_mode.manifold": False})
-    if "band" in q:  # solid 에서는 이 칸 수만큼 벌어진 틈을 메움
-        wf["241"]["inputs"]["band"] = max(0.5, min(4.0, q["band"]))
-    if "grow" in q:  # 음수면 윤곽을 안쪽으로 깎아 배경색이 묻지 않게
-        wf["312"]["inputs"]["grow_mask"] = max(-32, min(32, q["grow"]))
-    if engine_of(quality, tune, views) == "pixal":  # ComfyUI 공식 Pixal3D 틀과 같은 연결: MoGe 로 화각을 재고, 그 화각으로 사진을 되쏨
-        wf["40"]["inputs"]["unet_name"] = q["unet"] if q.get("unet") == "pixal3d_int8_convrot.safetensors" else os.path.basename(PIXAL)
+    if px:  # ComfyUI 공식 Pixal3D 틀과 같은 연결: MoGe 로 화각을 재고, 그 화각으로 사진을 되쏨
+        wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
         wf["55"] = {"class_type": "LoadMoGeModel", "inputs": {"model_name": "moge_2_vitl_normal_fp16.safetensors"}}
         wf["56"] = {"class_type": "MoGeInference", "inputs": {"moge_model": ["55", 0], "image": wf["299"]["inputs"]["image"], "resolution_level": 9, "fov_x_degrees": 0, "batch_size": 4, "force_projection": True, "apply_mask": True, "refine_steps": 3}}
         wf["242"] = {"class_type": "MoGeGeometryToFOV", "inputs": {"moge_geometry": ["56", 0], "axis": "horizontal", "unit": "degrees"}}
         wf["299"] = {"class_type": "Pixal3DConditioning", "inputs": dict(wf["299"]["inputs"], camera_angle_x=["242", 0])}
-        if q.get("hard"):  # 윤곽의 흐린 테두리가 검은 배경과 섞여 귀·팔 뒤에 얼룩으로 남지 않게 딱 자름
+        if q["hard"]:
             wf["706"] = {"class_type": "ThresholdMask", "inputs": {"mask": wf["312"]["inputs"]["masks"], "value": min(0.99, q["hard"])}}; wf["312"]["inputs"]["masks"] = ["706", 0]
-        if q.get("blur"):  # 모양을 만들 때만 사진을 살짝 뭉갬: 털·천 무늬가 울퉁불퉁하게 새겨지지 않게 (색은 또렷한 사진으로)
-            wf["707"] = {"class_type": "ImageBlur", "inputs": {"image": wf["299"]["inputs"]["image"], "blur_radius": min(31, math.ceil(q["blur"] * 2)), "sigma": q["blur"]}}
-            if not q.get("blur_all"):
-                wf["708"] = copy.deepcopy(wf["299"]); wf["98"]["inputs"].update(positive=["708", 0], negative=["708", 1])
-            wf["299"]["inputs"]["image"] = ["707", 0]
-        if q.get("lr"):  # 시험용: 1024 다듬기 단계를 건너뜀
-            wf["98"]["inputs"]["shape_latent"] = wf["92"]["inputs"]["samples"] = ["18", 0]
-            if wf["98"]["inputs"]["positive"] == ["94", 0]:
-                wf["98"]["inputs"].update(positive=["91", 0], negative=["91", 1])
-            wf.pop("94"); wf.pop("23")
+        if q["blur"]:  # 색 단계는 또렷한 사진으로 (뭉갠 사진을 쓰면 안 보이는 뒤쪽이 분홍·노랑으로 물듦)
+            wf["708"] = copy.deepcopy(wf["299"]); wf["98"]["inputs"].update(positive=["708", 0], negative=["708", 1])
+            wf["707"] = {"class_type": "ImageBlur", "inputs": {"image": wf["299"]["inputs"]["image"], "blur_radius": min(31, math.ceil(q["blur"] * 2)), "sigma": q["blur"]}}; wf["299"]["inputs"]["image"] = ["707", 0]
     pos = ["299", 0]
     if views:  # 앞 사진을 더 믿는다 (평균에서 front 배)
         wf["298"] = {"class_type": "ConditioningSetAreaStrength", "inputs": {"conditioning": pos, "strength": front}}
@@ -560,7 +555,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     wf["3"]["inputs"]["positive"] = wf["91"]["inputs"]["positive"] = pos
     wf["288"]["inputs"]["value"] = q["tex"]; wf["224"]["inputs"]["resolution"] = q["tex"]
     if os.path.exists(CU130):  # 요철(노멀맵)을 덜 뭉갠 고해상도 모양에서 굽는다: 자판 틈·이음새가 또렷해짐 (+1~4초)
-        wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=max(256, min(1536, q.get("hi", q["res"]))), smooth_iters=2)}
+        wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=q.get("hi", q["res"]), smooth_iters=2)}
         wf["224"]["inputs"]["high_poly"] = wf["233"]["inputs"]["high_poly"] = ["500", 0]
     if "padding" in q:
         wf["196"]["inputs"]["padding"] = max(0, min(16, q["padding"]))
@@ -587,8 +582,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
             wf["700"]["inputs"]["images"] = ["705", 0]
             wf["703"] = {"class_type": "PreviewAny", "inputs": {"source": ["242", 0]}}
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
-        if k in wf:
-            wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
+        wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
     wf["322"]["inputs"]["filename_prefix"] = f"dobj/{name[:-4]}"
     for kind, v, p in run(wf, 1500):
         if kind == "stage":
@@ -611,16 +605,16 @@ def model(inp):
         Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}")
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
     tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else None
-    want = bool(inp.get("orient")) or inp.get("quality") == "pro"; extra = {} if want else None
+    want = bool(inp.get("orient")) or inp.get("quality") == "pro"; px = engine_of(inp.get("quality"), tune, views) == "pixal"; extra = {} if want or px else None
     for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), float(inp.get("front", 2.0)), tune, extra):
         if kind == "stage":
             yield {"type": "stage", "name": v, "p": p}
         else:
             glb, slow = v, p
     orient = paint = None
-    if engine_of(inp.get("quality"), tune, views) == "pixal":  # 사진과 같은 자세로 나와서 앞면 찾기가 필요 없음 (+Z 가 앞)
+    if px:  # 사진과 같은 자세(+Z 가 앞)로 나와서 앞면 찾기가 필요 없음
         orient = {"yaw": 0, "by": "pixal"}
-        if want and extra.get("mask"):
+        if extra.get("mask"):
             yield {"type": "stage", "name": "사진 색 입히는 중"}
             try:
                 import numpy as np
@@ -628,11 +622,12 @@ def model(inp):
                 glb, paint = photo_paint(glb, arr(extra["crop"], "RGB"), np.sqrt(arr(extra["mask"], "L") / 255), extra["fov"], flat=float((tune or {}).get("flat", 0.6))); paint["secs"] = round(time.time() - t2, 2)
             except Exception as e:  # 입히기가 실패해도 원래 결과는 보낸다
                 paint = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
-        if want:
-            try:
-                quat, deg = stand_quat(glb); glb = rotate_glb(glb, quat) if quat else glb; orient["stand"] = round(deg, 1)
-            except Exception as e:
-                orient["error"] = str(e)[:200]
+        try:
+            quat, deg = stand_quat(glb); glb = rotate_glb(glb, quat) if quat else glb; orient["stand"] = round(deg, 1)
+        except Exception as e:
+            orient["error"] = str(e)[:200]
+        if not want:  # 앞면 맞추기를 안 부른 화면(미리보기·본섭·오브젝트 앱)은 앞이 -X 라고 알고 스스로 90도 돌림
+            glb = rotate_glb(glb, [0, -math.sqrt(0.5), 0, math.sqrt(0.5)]); orient["yaw"] = -90
     elif want and extra.get("crop"):
         yield {"type": "stage", "name": "앞면 맞추는 중"}
         try:
@@ -645,7 +640,7 @@ def model(inp):
         glb, packed = meshopt(glb)
     n = (len(base64.b64encode(glb)) + 949_999) // 950_000
     yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n, "pack": "meshopt" if packed else "",
-           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": engine_of(inp.get("quality"), tune, views), "paint": paint, **HOST}
+           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": "pixal" if px else "trellis", "paint": paint, **HOST}
     yield from parts("glb", glb)
 
 
