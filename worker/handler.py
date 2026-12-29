@@ -59,7 +59,7 @@ QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12,
            # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
            "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool}
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "band": float, "grow": int}
 
 
 def api(path, body=None):
@@ -468,6 +468,10 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     if q.get("sign") in ("sdf", "solid"):  # udf 는 안팎 두 겹 껍질이 남아 얼룩이 짐: solid 는 한 겹으로 닫음 (ComfyUI 공식 TRELLIS.2 틀과 같음)
         i = wf["241"]["inputs"]; [i.pop(k) for k in [k for k in i if k.startswith("sign_mode.")]]; i["sign_mode"] = q["sign"]
         i.update({"sign_mode.qef": False, "sign_mode.fill": max(0.0, min(1000.0, q.get("fill", 20.0)))} if q["sign"] == "solid" else {"sign_mode.qef": True, "sign_mode.manifold": False})
+    if "band" in q:  # solid 에서는 이 칸 수만큼 벌어진 틈을 메움
+        wf["241"]["inputs"]["band"] = max(0.5, min(4.0, q["band"]))
+    if "grow" in q:  # 음수면 윤곽을 안쪽으로 깎아 배경색이 묻지 않게
+        wf["312"]["inputs"]["grow_mask"] = max(-32, min(32, q["grow"]))
     if engine_of(quality, tune, views) == "pixal":  # ComfyUI 공식 Pixal3D 틀과 같은 연결: MoGe 로 화각을 재고, 그 화각으로 사진을 되쏨
         wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
         wf["55"] = {"class_type": "LoadMoGeModel", "inputs": {"model_name": "moge_2_vitl_normal_fp16.safetensors"}}
