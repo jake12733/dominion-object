@@ -5,6 +5,8 @@
 window.holo = (cv) => {
   const N = 60, g = cv.getContext('2d'), rnd = (s) => { const x = Math.sin(s * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
   let cells = [], p = 0, shown = 0, raf = 0, t0 = 0, scene = false, run = 0;
+  const dust = Array.from({ length: 48 }, (_, i) => [rnd(i + 50), rnd(i + 90), rnd(i + 130)]);   // 빛기둥 속 떠오르는 금가루
+  // 색: Dominion 메탈 골드 (gold #D4AF5A, gold-hi #F5E2A8, gold-lo #8A6A2B)
   async function mask(src) {   // 칸마다 -1 = 밖, 0~1 = 안(밝기)
     const m = new Float32Array(N * N).fill(-1);
     if (scene || !src) { for (let q = 0; q < N * N; q++) if (scene || Math.hypot(q % N - N / 2 + .5, (q / N | 0) - N / 2 + .5) < N * .36) m[q] = .6; return m; }
@@ -37,8 +39,11 @@ window.holo = (cv) => {
     const S = Math.min(W, H) * (scene ? 1 : 1), cx = W / 2, cy = H * (scene ? .56 : .46), amp = .15 + .85 * shown, scan = cy + Math.sin(t * 1.4) * S * .42;
     g.clearRect(0, 0, W, H); g.globalCompositeOperation = 'lighter';
     if (!scene) {   // 받침에서 위로 퍼지는 빛기둥
-      const by = cy + S * .43, lc = g.createLinearGradient(0, by, 0, by - S * .95); lc.addColorStop(0, 'rgba(127,232,255,.16)'); lc.addColorStop(1, 'rgba(127,232,255,0)');
+      const by = cy + S * .43, lc = g.createLinearGradient(0, by, 0, by - S * .95); lc.addColorStop(0, 'rgba(212,175,90,.18)'); lc.addColorStop(.6, 'rgba(212,175,90,.05)'); lc.addColorStop(1, 'rgba(212,175,90,0)');
       g.fillStyle = lc; g.beginPath(); g.moveTo(cx - S * .4, by); g.lineTo(cx - S * .5, by - S * .95); g.lineTo(cx + S * .5, by - S * .95); g.lineTo(cx + S * .4, by); g.fill();
+      g.fillStyle = 'rgb(245,226,168)';
+      for (const [a0, a1, a2] of dust) { const k = (t * .05 * (.5 + a1) + a2) % 1, w = .4 + .1 * k; g.globalAlpha = Math.sin(k * Math.PI) * (.35 + .4 * Math.max(0, Math.sin(t * 3 + a0 * 40))); const s = (.8 + a1 * 1.4) * r; g.fillRect(cx + (a0 - .5) * 2 * S * w, by - k * S * .95, s, s); }
+      g.globalAlpha = 1;
     }
     for (let q = 0; q < N * N; q++) {
       const c = cells[q]; if (!c || c.r > shown + .15) { P[q * 3 + 2] = -1; continue; }
@@ -49,20 +54,26 @@ window.holo = (cv) => {
       const X = x * ca + z * sa, Z = -x * sa + z * ca, Y = y * ct - Z * st, Z2 = y * st + Z * ct, f = 2.4 / (2.4 + Z2);
       P[q * 3] = cx + X * S * f; P[q * 3 + 1] = cy - Y * S * f; P[q * 3 + 2] = k < 1 ? .55 * k : .45 + .5 * c.l;
     }
-    g.lineWidth = r; g.strokeStyle = `rgba(127,232,255,${.24 + .04 * Math.sin(t * 7)})`; g.beginPath();   // 그물: 제자리에 붙은 이웃끼리
+    g.lineWidth = r; g.strokeStyle = `rgba(212,175,90,${.26 + .04 * Math.sin(t * 7)})`; g.beginPath();   // 그물: 제자리에 붙은 이웃끼리
     for (let q = 0; q < N * N; q++) { if (!cells[q] || cells[q].r > shown) continue;
       for (const o of [q % N < N - 1 ? q + 1 : -1, q + N < N * N ? q + N : -1]) if (o >= 0 && cells[o] && cells[o].r <= shown) { g.moveTo(P[q * 3], P[q * 3 + 1]); g.lineTo(P[o * 3], P[o * 3 + 1]); } }
-    g.stroke(); g.fillStyle = 'rgb(127,232,255)';
+    g.stroke(); g.fillStyle = 'rgb(247,232,184)';
     const dot = (scene ? 1.3 : 1.7) * r;
     for (let q = 0; q < N * N; q++) { const al = P[q * 3 + 2]; if (al < 0) continue; g.globalAlpha = Math.min(1, al + Math.max(0, 1 - Math.abs(P[q * 3 + 1] - scan) / (14 * r)) * .7); g.fillRect(P[q * 3] - dot / 2, P[q * 3 + 1] - dot / 2, dot, dot); }
     g.globalAlpha = .55 + .1 * Math.sin(t * 9); const lg = g.createLinearGradient(0, 0, W, 0);   // 훑는 빛줄
-    lg.addColorStop(0, 'rgba(127,232,255,0)'); lg.addColorStop(.5, 'rgba(245,226,168,.9)'); lg.addColorStop(1, 'rgba(127,232,255,0)'); g.fillStyle = lg; g.fillRect(0, scan - r, W, 2 * r);
-    const sb = g.createLinearGradient(0, scan - 26 * r, 0, scan + 26 * r); sb.addColorStop(0, 'rgba(127,232,255,0)'); sb.addColorStop(.5, 'rgba(127,232,255,.10)'); sb.addColorStop(1, 'rgba(127,232,255,0)');
+    lg.addColorStop(0, 'rgba(138,106,43,0)'); lg.addColorStop(.3, 'rgba(212,175,90,.6)'); lg.addColorStop(.5, 'rgba(255,248,225,.95)'); lg.addColorStop(.7, 'rgba(212,175,90,.6)'); lg.addColorStop(1, 'rgba(138,106,43,0)'); g.fillStyle = lg; g.fillRect(0, scan - r, W, 2 * r);
+    const sb = g.createLinearGradient(0, scan - 26 * r, 0, scan + 26 * r); sb.addColorStop(0, 'rgba(212,175,90,0)'); sb.addColorStop(.5, 'rgba(212,175,90,.09)'); sb.addColorStop(1, 'rgba(212,175,90,0)');
     g.globalAlpha = 1; g.fillStyle = sb; g.fillRect(0, scan - 26 * r, W, 52 * r);
     if (!scene) {   // 받침: 금빛 고리와 도는 눈금
       g.globalAlpha = .7; g.strokeStyle = 'rgba(212,175,90,.8)'; g.lineWidth = 1.2 * r; g.beginPath(); g.ellipse(cx, cy + S * .43, S * .4, S * .065, 0, 0, Math.PI * 2); g.stroke();
       g.setLineDash([3 * r, 9 * r]); g.lineDashOffset = -t * 30 * r; g.beginPath(); g.ellipse(cx, cy + S * .43, S * .46, S * .08, 0, 0, Math.PI * 2); g.stroke(); g.setLineDash([]);
+      g.globalAlpha = .35; g.lineWidth = .8 * r; g.beginPath(); g.ellipse(cx, cy + S * .43, S * .34, S * .052, 0, 0, Math.PI * 2); g.stroke();
+      g.globalAlpha = .9; g.fillStyle = 'rgb(245,226,168)';   // 고리 위를 도는 금빛 마름모 넷
+      for (let i = 0; i < 4; i++) { const an = t * .5 + i * Math.PI / 2, x = cx + Math.cos(an) * S * .46, y = cy + S * .43 + Math.sin(an) * S * .08, d = (2.6 + 1.4 * Math.sin(an)) * r; g.beginPath(); g.moveTo(x, y - d); g.lineTo(x + d * .7, y); g.lineTo(x, y + d); g.lineTo(x - d * .7, y); g.fill(); }
     }
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = .8; g.fillStyle = 'rgb(212,175,90)';   // 이름표
+    g.font = `600 ${10.5 * r}px Cinzel, 'Times New Roman', serif`; if ('letterSpacing' in g) g.letterSpacing = `${3.5 * r}px`;
+    g.fillText(scene ? 'DOMINION · WORLD FORGING' : 'DOMINION · FORGING', 16 * r, 24 * r);
     g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
   }
   return {
