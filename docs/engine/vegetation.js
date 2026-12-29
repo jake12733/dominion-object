@@ -65,7 +65,8 @@ export async function buildVegetation(sc, eng) {
       const mats = items.map(it => m4.compose(p3.set(it[0], it[1], it[2]), q.setFromAxisAngle(Y, it[3] * Math.PI / 180), s3.setScalar(it[4])).clone());
       const meshes = parts.map(pt => {
         const im = new T.InstancedMesh(pt.geo, pt.mat, items.length);
-        im.castShadow = !(kind === 'grass' || kind === 'fern') && (hi || !SMALL[kind]);   // 폰: 덤불 그림자 안 그림 im.receiveShadow = true; im.frustumCulled = false; im.userData.rel = pt.rel; im.count = 0;
+        im.castShadow = !(kind === 'grass' || kind === 'fern') && (hi || !SMALL[kind]);   // 폰: 덤불 그림자 안 그림
+        im.receiveShadow = true; im.frustumCulled = false; im.userData.rel = pt.rel; im.count = 0;
         scene.add(im); return im;
       });
       let bb = null;

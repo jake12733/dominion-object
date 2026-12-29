@@ -83,7 +83,7 @@ float tNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 *
   return mix(mix(tHash(i), tHash(i + vec2(1.0, 0.0)), f.x), mix(tHash(i + vec2(0.0, 1.0)), tHash(i + vec2(1.0, 1.0)), f.x), f.y); }`;
 const BODY_F = `
 vec3 tN0 = normalize(vTN);
-vec3 tSp = texture2D(tSplat, clamp(vTW.xz / uSize + 0.5, 0.0, 1.0)).rgb;
+vec3 tSp = texture2D(tSplat, clamp(vec2(vTW.x / uSize + 0.5, 0.5 - vTW.z / uSize), 0.0, 1.0)).rgb;   // 그림은 위아래 뒤집혀 올라감(imageOrientation flipY): 1행 = z -S/2
 vec4 tW; tW.y = max(tSp.r, smoothstep(0.24, 0.40, 1.0 - tN0.y));   // 가파른 면(약 37도부터)은 늘어나지 않는 삼면 투영 바위로
 tW.z = tSp.g * (1.0 - tW.y); tW.w = tSp.b * (1.0 - tW.y); tW.x = max(0.0, 1.0 - tW.y - tW.z - tW.w);
 vec2 tU0 = vTW.xz / uTile.x, tU2 = vTW.xz / uTile.z, tU3 = vTW.xz / uTile.w;

@@ -1,5 +1,6 @@
-// 편집기: 고르기·이동/회전/크기(TransformControls), 복제·삭제, GLB 내보내기, 사진 렌더(three-gpu-pathtracer 점진 경로추적)
+// 편집기: 고르기·이동/회전/크기(TransformControls), 복제·삭제, GLB 내보내기, 사진 렌더(three-gpu-pathtracer 점진 경로추적 + 실시간과 같은 높이 안개)
 import * as T from './three.js';
+import { FOG } from './shared.js';
 
 export function attachEditor(eng) {
   const { camera, renderer, scene, controls } = eng, dom = renderer.domElement;
@@ -116,8 +117,44 @@ function splitSteep(geo, ny0, tile) {
 
 const nextTask = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
 
+// 안개 양(0~1)만 그리는 재질: shared.js 의 높이 안개와 같은 식. 잎·빌보드는 그림 알파로 구멍을 뚫음
+function fogMask(m) {
+  const cut = m.alphaTest > 0 && m.map, fm = new T.MeshBasicMaterial({ map: cut ? m.map : null, alphaTest: cut ? m.alphaTest : 0, side: m.side });
+  fm.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, FOG);
+    sh.vertexShader = sh.vertexShader.replace('#include <fog_pars_vertex>', 'varying vec3 vFogW;')
+      .replace('#include <fog_vertex>', 'vFogW = transpose(mat3(viewMatrix)) * mvPosition.xyz + cameraPosition;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <fog_pars_fragment>', 'uniform float uFogDensity, uFogFalloff, uFogBase; varying vec3 vFogW;')
+      .replace('#include <fog_fragment>', `{ vec3 rd = vFogW - cameraPosition; float dist = length(rd); rd /= max(dist, 1e-4);
+  float k = uFogFalloff * rd.y * dist, integ = abs(k) < 1e-3 ? dist : (1.0 - exp(-k)) / (uFogFalloff * rd.y);
+  gl_FragColor = vec4(1.0 - exp(-max(uFogDensity * exp(-uFogFalloff * (cameraPosition.y - uFogBase)) * integ, 0.0)), 0.0, 0.0, 1.0); }`);
+  };
+  fm.customProgramCacheKey = () => 'fogmask' + (cut ? 1 : 0);
+  return fm;
+}
+
+// 경로추적 결과(선형 HDR)에 안개를 섞고 톤매핑. 안개 색은 화소 방향마다(해 쪽 산란 포함) 실시간과 같게
+function fogComposite(fogTex, cam) {
+  return new T.ShaderMaterial({
+    uniforms: { map: { value: null }, tFog: { value: fogTex }, uFogColor: FOG.uFogColor, uSunDir: FOG.uSunDir, uSunCol: FOG.uSunCol,
+      uInvProj: { value: cam.projectionMatrixInverse }, uCamWorld: { value: cam.matrixWorld } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform sampler2D map, tFog; uniform vec3 uFogColor, uSunDir, uSunCol; uniform mat4 uInvProj, uCamWorld; varying vec2 vUv;
+void main() {
+  vec4 c = texture2D(map, vUv); float ff = texture2D(tFog, vUv).r;
+  vec4 v = uInvProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0); vec3 rd = normalize(mat3(uCamWorld) * (v.xyz / v.w));
+  c.rgb = mix(c.rgb, uFogColor + uSunCol * pow(max(dot(rd, uSunDir), 0.0), 8.0) * 0.45, ff);
+  #if defined( TONE_MAPPING )
+  c.rgb = toneMapping(c.rgb);
+  #endif
+  gl_FragColor = linearToOutputTexel(vec4(c.rgb, 1.0));
+}`,
+    depthTest: false, depthWrite: false,
+  });
+}
+
 // 사진 렌더: 따로 꾸린 정적 장면(구운 지형, 굴절 물, 가까운 나무는 실제 모델·먼 나무는 빌보드)을 경로추적
-export async function renderPhoto(eng, { samples = 64, bounces = 4, treeTris = 1.2e6, smallTris = 1.2e6, type = 'image/jpeg' } = {}) {
+export async function renderPhoto(eng, { samples = 64, bounces = 4, treeTris = 1.2e6, smallTris = 1.5e6, type = 'image/jpeg' } = {}) {
   const t0 = performance.now();
   const { WebGLPathTracer } = await import(T.PATHTRACER);
   const ps = new T.Scene(), sky = eng.sky, cam = eng.camera, cp = cam.position, made = [];
@@ -154,13 +191,16 @@ export async function renderPhoto(eng, { samples = 64, bounces = 4, treeTris = 1
   }
   for (const o of eng.objects) { o.updateMatrixWorld(true); o.traverse(c => { if (c.isMesh && c.visible) add(c.geometry, c.material, c.matrixWorld); }); }
   if (eng.veg) {
-    const tmp = new T.Matrix4(), byD = [];
-    for (const g of eng.veg.groups) g.items.forEach((it, i) => byD.push([(it[0] - cp.x) ** 2 + (it[2] - cp.z) ** 2, g, i]));
+    const tmp = new T.Matrix4(), byD = [], sph = new T.Sphere();
+    // 화면 밖(여유 포함)의 풀·덤불·작은 소품은 빼고 그 몸을 화면 안 풀에 씀(경로추적에서 잎 투명 층이 가장 비쌀)
+    const fr = new T.Frustum().setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    for (const g of eng.veg.groups) g.items.forEach((it, i) => byD.push([(it[0] - cp.x) ** 2 + (it[1] - cp.y) ** 2 + (it[2] - cp.z) ** 2, g, i]));
     byD.sort((a, b) => a[0] - b[0]);
     let tTree = 0, tSmall = 0;
     for (const [d, g, i] of byD) {
-      const small = g.kind === 'grass' || g.kind === 'fern' || g.kind === 'shrub';
-      const full = g.kind === 'tree' ? (tTree + g.tris <= treeTris && d < 60 * 60) : small ? (tSmall + g.tris <= smallTris && d < 35 * 35) : true;
+      const small = g.kind === 'grass' || g.kind === 'fern' || g.kind === 'shrub', far = g.kind === 'shrub' ? 90 : 45;   // 덤불은 멀리서도 보임
+      if ((small || g.kind === 'prop' || g.kind === 'plant') && !fr.intersectsSphere(sph.set(sph.center.fromArray(g.items[i]), small ? 2.5 : 4))) continue;
+      const full = g.kind === 'tree' ? (tTree + g.tris <= treeTris && d < 70 * 70) : small ? (tSmall + g.tris <= smallTris && d < far * far) : true;
       if (full) {
         for (const pt of g.parts) add(pt.geo, pt.mat, pt.rel ? tmp.multiplyMatrices(g.mats[i], pt.rel) : g.mats[i]);
         if (g.kind === 'tree') tTree += g.tris; else if (small) tSmall += g.tris;
@@ -170,8 +210,27 @@ export async function renderPhoto(eng, { samples = 64, bounces = 4, treeTris = 1
   ps.updateMatrixWorld(true);
   eng.pause(true);
   const pt = new WebGLPathTracer(eng.renderer);
-  pt.renderDelay = 0; pt.fadeDuration = 0; pt.minSamples = 1; pt.bounces = bounces; pt.transmissiveBounces = 24;   // 잎·빌보드의 투명 부분을 건너뛸 때마다 1씩 씀(모자라면 검은 네모) pt.filterGlossyFactor = 0.5;
+  pt.renderDelay = 0; pt.fadeDuration = 0; pt.minSamples = 1; pt.bounces = bounces; pt.transmissiveBounces = 24;   // 잎·빌보드의 투명 부분을 건너뛸 때마다 1씩 씀(모자라면 검은 네모)
+  pt.filterGlossyFactor = 0.5;
+  // 안개: 같은 사진 장면을 래스터로 한 번 그려 화소마다 안개 양을 구하고(MSAA 로 가장자리 평균) 화면에 낼 때 섞음
+  if (FOG.uFogDensity.value > 0 && eng.terrain) {
+    const r = eng.renderer, sz = r.getDrawingBufferSize(new T.Vector2()), rt = new T.WebGLRenderTarget(sz.x, sz.y, { type: T.HalfFloatType, samples: 4 }); made.push(rt);
+    const masks = new Map(), swap = [], bg = ps.background, prev = r.getRenderTarget(), cc = r.getClearColor(new T.Color()), ca = r.getClearAlpha();
+    ps.traverse(o => { if (!o.isMesh) return; if (!masks.has(o.material)) masks.set(o.material, fogMask(o.material)); swap.push([o, o.material]); o.material = masks.get(o.material); });
+    ps.background = null; r.setRenderTarget(rt); r.setClearColor(0x000000, 0); r.clear(); r.render(ps, cam);
+    r.setRenderTarget(prev); r.setClearColor(cc, ca); ps.background = bg;
+    for (const [o, m] of swap) o.material = m;
+    masks.forEach(m => made.push(m));
+    const comp = fogComposite(rt.texture, cam); made.push(comp);
+    pt.renderToCanvasCallback = (target, renderer, quad) => {
+      const m0 = quad.material, ac = renderer.autoClear; comp.uniforms.map.value = target.texture; quad.material = comp; renderer.autoClear = false;
+      quad.render(renderer); renderer.autoClear = ac; quad.material = m0;
+    };
+  }
   pt.tiles.set(eng.hi ? 3 : 4, eng.hi ? 3 : 4);   // 한 번에 화면 일부만 그려 GPU 시간 초과(문맥 잃음) 막음
+  // 경로추적기는 모든 그림을 한 묶음(같은 크기)으로 올림: 그림이 많은 마을 장면은 한 장 크기를 줄여 GPU 메모리(8GB)를 넘지 않게
+  const texs = new Set(); ps.traverse(o => { if (o.isMesh) for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'transmissionMap', 'clearcoatMap']) if (o.material[k]) texs.add(o.material[k].source || o.material[k]); });
+  const tsz = texs.size <= 48 ? 1024 : 512; pt.textureSize.set(tsz, tsz);
   let blob;
   if (pt._generator) pt._generator.bvhOptions = { maxDepth: 64 };
   try {
@@ -186,7 +245,7 @@ export async function renderPhoto(eng, { samples = 64, bounces = 4, treeTris = 1
     pt.renderSample();
     blob = await new Promise(r => eng.renderer.domElement.toBlob(r, type, 0.93));
     const t2 = performance.now();
-    eng.stats.photo = { samples: Math.round(pt.samples), setupMs: Math.round(t1 - t0), renderMs: Math.round(t2 - t1), totalMs: Math.round(t2 - t0), tris: Math.round(tris),
+    eng.stats.photo = { samples: Math.round(pt.samples), setupMs: Math.round(t1 - t0), renderMs: Math.round(t2 - t1), totalMs: Math.round(t2 - t0), tris: Math.round(tris), textures: texs.size, texSize: tsz,
       size: [eng.renderer.domElement.width, eng.renderer.domElement.height] };
   } finally {
     try { pt.dispose(); } catch (e) { console.warn('pathtracer dispose', e.message); }

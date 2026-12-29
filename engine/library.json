@@ -1,6 +1,6 @@
 {
  "version": 1,
- "license_note": "모든 자산 CC0 1.0 (Poly Haven), 상업 사용 가능",
+ "license_note": "모든 자산 CC0 1.0, 상업 사용 가능. 땅·하늘·모델은 Poly Haven(https://polyhaven.com/license), 건물·구조물·선인장 모양은 engine/tools/make_buildings.py 로 직접 만들어 CC0 로 공개(그림은 Poly Haven CC0). 자산마다 license·source 참고",
  "textures": {
   "grass": {
    "id": "leafy_grass",
@@ -55,6 +55,96 @@
    "rough": "assets/textures/cliff_side/rough_1k.jpg",
    "license": "CC0",
    "source": "https://polyhaven.com/a/cliff_side"
+  },
+  "desert": {
+   "id": "sandstone_cracks",
+   "tile": 6,
+   "diff": "assets/textures/sandstone_cracks/diff_2k.jpg",
+   "nor": "assets/textures/sandstone_cracks/nor_2k.jpg",
+   "rough": "assets/textures/sandstone_cracks/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/sandstone_cracks"
+  },
+  "drygravel": {
+   "id": "dry_ground_rocks",
+   "tile": 4,
+   "diff": "assets/textures/dry_ground_rocks/diff_2k.jpg",
+   "nor": "assets/textures/dry_ground_rocks/nor_2k.jpg",
+   "rough": "assets/textures/dry_ground_rocks/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/dry_ground_rocks"
+  },
+  "strata": {
+   "id": "dry_riverbed_rock",
+   "tile": 10,
+   "diff": "assets/textures/dry_riverbed_rock/diff_2k.jpg",
+   "nor": "assets/textures/dry_riverbed_rock/nor_2k.jpg",
+   "rough": "assets/textures/dry_riverbed_rock/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/dry_riverbed_rock"
+  },
+  "redground": {
+   "id": "red_laterite_soil_stones",
+   "tile": 5,
+   "diff": "assets/textures/red_laterite_soil_stones/diff_2k.jpg",
+   "nor": "assets/textures/red_laterite_soil_stones/nor_2k.jpg",
+   "rough": "assets/textures/red_laterite_soil_stones/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/red_laterite_soil_stones"
+  },
+  "redsand": {
+   "id": "red_sand",
+   "tile": 5,
+   "diff": "assets/textures/red_sand/diff_2k.jpg",
+   "nor": "assets/textures/red_sand/nor_2k.jpg",
+   "rough": "assets/textures/red_sand/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/red_sand"
+  },
+  "meadow": {
+   "id": "rocky_terrain_02",
+   "tile": 16,
+   "diff": "assets/textures/rocky_terrain_02/diff_2k.jpg",
+   "nor": "assets/textures/rocky_terrain_02/nor_2k.jpg",
+   "rough": "assets/textures/rocky_terrain_02/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/rocky_terrain_02"
+  },
+  "riverbed": {
+   "id": "river_small_rocks",
+   "tile": 3,
+   "diff": "assets/textures/river_small_rocks/diff_2k.jpg",
+   "nor": "assets/textures/river_small_rocks/nor_2k.jpg",
+   "rough": "assets/textures/river_small_rocks/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/river_small_rocks"
+  },
+  "furrows": {
+   "id": "farm_furrows",
+   "tile": 5,
+   "diff": "assets/textures/farm_furrows/diff_2k.jpg",
+   "nor": "assets/textures/farm_furrows/nor_2k.jpg",
+   "rough": "assets/textures/farm_furrows/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/farm_furrows"
+  },
+  "path": {
+   "id": "stony_dirt_path",
+   "tile": 4,
+   "diff": "assets/textures/stony_dirt_path/diff_2k.jpg",
+   "nor": "assets/textures/stony_dirt_path/nor_2k.jpg",
+   "rough": "assets/textures/stony_dirt_path/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/stony_dirt_path"
+  },
+  "cobble": {
+   "id": "cobblestone_floor_04",
+   "tile": 3,
+   "diff": "assets/textures/cobblestone_floor_04/diff_2k.jpg",
+   "nor": "assets/textures/cobblestone_floor_04/nor_2k.jpg",
+   "rough": "assets/textures/cobblestone_floor_04/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/cobblestone_floor_04"
   }
  },
  "hdris": {
@@ -213,7 +303,8 @@
    ],
    "bytes": 5205260,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/tree_small_02"
+   "source": "https://polyhaven.com/a/tree_small_02",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "pine": {
    "kind": "tree",
@@ -282,7 +373,8 @@
    ],
    "bytes": 21071824,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/fir_tree_01"
+   "source": "https://polyhaven.com/a/fir_tree_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "grass": {
    "kind": "grass",
@@ -444,7 +536,8 @@
    ],
    "bytes": 879428,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/grass_medium_01"
+   "source": "https://polyhaven.com/a/grass_medium_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "fern": {
    "kind": "fern",
@@ -489,7 +582,8 @@
    ],
    "bytes": 218800,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/fern_02"
+   "source": "https://polyhaven.com/a/fern_02",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "shrub_a": {
    "kind": "shrub",
@@ -534,7 +628,8 @@
    ],
    "bytes": 303948,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/shrub_03"
+   "source": "https://polyhaven.com/a/shrub_03",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "shrub_b": {
    "kind": "shrub",
@@ -552,7 +647,8 @@
    ],
    "bytes": 346620,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/shrub_04"
+   "source": "https://polyhaven.com/a/shrub_04",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "rocks": {
    "kind": "rock",
@@ -615,7 +711,8 @@
    ],
    "bytes": 496472,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/rock_moss_set_01"
+   "source": "https://polyhaven.com/a/rock_moss_set_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "boulder": {
    "kind": "rock",
@@ -633,7 +730,8 @@
    ],
    "bytes": 1548832,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/boulder_01"
+   "source": "https://polyhaven.com/a/boulder_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "cliff_a": {
    "kind": "cliffrock",
@@ -651,7 +749,8 @@
    ],
    "bytes": 671188,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/rock_face_01"
+   "source": "https://polyhaven.com/a/rock_face_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "cliff_b": {
    "kind": "cliffrock",
@@ -669,7 +768,8 @@
    ],
    "bytes": 785928,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/rock_face_02"
+   "source": "https://polyhaven.com/a/rock_face_02",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "stump": {
    "kind": "prop",
@@ -687,7 +787,8 @@
    ],
    "bytes": 839212,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/tree_stump_01"
+   "source": "https://polyhaven.com/a/tree_stump_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "log": {
    "kind": "prop",
@@ -705,7 +806,8 @@
    ],
    "bytes": 858376,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/dead_tree_trunk_02"
+   "source": "https://polyhaven.com/a/dead_tree_trunk_02",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "firepit": {
    "kind": "prop",
@@ -723,7 +825,8 @@
    ],
    "bytes": 543008,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/stone_fire_pit"
+   "source": "https://polyhaven.com/a/stone_fire_pit",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "table": {
    "kind": "prop",
@@ -741,7 +844,8 @@
    ],
    "bytes": 476624,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/outdoor_table_chair_set_01"
+   "source": "https://polyhaven.com/a/outdoor_table_chair_set_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "lantern": {
    "kind": "prop",
@@ -759,7 +863,8 @@
    ],
    "bytes": 440188,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/Lantern_01"
+   "source": "https://polyhaven.com/a/Lantern_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "ship": {
    "kind": "ship",
@@ -777,7 +882,8 @@
    ],
    "bytes": 4178780,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/ship_pinnace"
+   "source": "https://polyhaven.com/a/ship_pinnace",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "barrels": {
    "kind": "prop",
@@ -795,7 +901,8 @@
    ],
    "bytes": 1229620,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/wooden_barrels_01"
+   "source": "https://polyhaven.com/a/wooden_barrels_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "crate": {
    "kind": "prop",
@@ -813,7 +920,8 @@
    ],
    "bytes": 373504,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/wooden_crate_01"
+   "source": "https://polyhaven.com/a/wooden_crate_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "castle": {
    "kind": "building",
@@ -831,7 +939,8 @@
    ],
    "bytes": 2082904,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/modular_fort_01"
+   "source": "https://polyhaven.com/a/modular_fort_01",
+   "license_note": "Poly Haven CC0 1.0"
   },
   "lighthouse": {
    "kind": "building",
@@ -849,7 +958,1471 @@
    ],
    "bytes": 2272040,
    "license": "CC0",
-   "source": "https://polyhaven.com/a/modular_fort_01"
+   "source": "https://polyhaven.com/a/modular_fort_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "broadleaf": {
+   "kind": "tree",
+   "file": "assets/models/broadleaf.glb",
+   "variants": [
+    {
+     "name": "island_tree_02_LOD0",
+     "size": [
+      4.21,
+      3.41,
+      4.07
+     ],
+     "tris": 321610,
+     "billboard": {
+      "file": "assets/billboards/broadleaf_0.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 4.292,
+      "height": 4.292
+     }
+    }
+   ],
+   "bytes": 5309068,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/island_tree_02",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "jacaranda": {
+   "kind": "tree",
+   "file": "assets/models/jacaranda.glb",
+   "variants": [
+    {
+     "name": "jacaranda_tree_LOD0",
+     "size": [
+      24.42,
+      19.47,
+      19.15
+     ],
+     "tris": 494220,
+     "billboard": {
+      "file": "assets/billboards/jacaranda_0.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 24.905,
+      "height": 24.905
+     }
+    }
+   ],
+   "bytes": 7726012,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/jacaranda_tree",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "deadtree": {
+   "kind": "tree",
+   "file": "assets/models/deadtree.glb",
+   "variants": [
+    {
+     "name": "jacaranda_tree_LOD0",
+     "size": [
+      24.42,
+      19.47,
+      19.15
+     ],
+     "tris": 298483,
+     "billboard": {
+      "file": "assets/billboards/deadtree_0.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 24.653,
+      "height": 24.653
+     }
+    }
+   ],
+   "bytes": 4140520,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/jacaranda_tree",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "quiver": {
+   "kind": "tree",
+   "file": "assets/models/quiver.glb",
+   "variants": [
+    {
+     "name": "quiver_tree_01",
+     "size": [
+      1.18,
+      2.72,
+      0.97
+     ],
+     "tris": 45518,
+     "billboard": {
+      "file": "assets/billboards/quiver_0.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 1.385,
+      "height": 2.77
+     }
+    }
+   ],
+   "bytes": 1223780,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/quiver_tree_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "palm": {
+   "kind": "tree",
+   "file": "assets/models/palm.glb",
+   "variants": [
+    {
+     "name": "quiver_tree_02",
+     "size": [
+      0.87,
+      1.47,
+      0.88
+     ],
+     "tris": 41025,
+     "billboard": {
+      "file": "assets/billboards/palm_0.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 1.498,
+      "height": 1.498
+     }
+    }
+   ],
+   "bytes": 890840,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/quiver_tree_02",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "cactus": {
+   "kind": "plant",
+   "file": "assets/models/cactus.glb",
+   "variants": [
+    {
+     "name": "cactus_a",
+     "size": [
+      1.97,
+      5.51,
+      0.66
+     ],
+     "tris": 2376
+    },
+    {
+     "name": "cactus_b",
+     "size": [
+      0.75,
+      3.91,
+      1.19
+     ],
+     "tris": 1440
+    },
+    {
+     "name": "cactus_c",
+     "size": [
+      0.52,
+      2.41,
+      0.52
+     ],
+     "tris": 504
+    }
+   ],
+   "bytes": 57888,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [],
+   "license_note": "CC0(직접 제작)"
+  },
+  "flowers_a": {
+   "kind": "grass",
+   "file": "assets/models/flowers_a.glb",
+   "variants": [
+    {
+     "name": "flower_gazania_a_LOD0",
+     "size": [
+      0.14,
+      0.04,
+      0.13
+     ],
+     "tris": 416
+    },
+    {
+     "name": "flower_gazania_b_LOD0",
+     "size": [
+      0.21,
+      0.05,
+      0.27
+     ],
+     "tris": 448
+    },
+    {
+     "name": "flower_gazania_c_LOD0",
+     "size": [
+      0.24,
+      0.07,
+      0.19
+     ],
+     "tris": 752
+    },
+    {
+     "name": "flower_gazania_d_LOD0",
+     "size": [
+      0.25,
+      0.1,
+      0.27
+     ],
+     "tris": 1348
+    },
+    {
+     "name": "flower_gazania_h_LOD0",
+     "size": [
+      0.34,
+      0.17,
+      0.33
+     ],
+     "tris": 3540
+    },
+    {
+     "name": "flower_gazania_g_LOD0",
+     "size": [
+      0.27,
+      0.12,
+      0.29
+     ],
+     "tris": 3004
+    },
+    {
+     "name": "flower_gazania_f_LOD0",
+     "size": [
+      0.31,
+      0.11,
+      0.31
+     ],
+     "tris": 2728
+    },
+    {
+     "name": "flower_gazania_e_LOD0",
+     "size": [
+      0.24,
+      0.11,
+      0.19
+     ],
+     "tris": 2104
+    }
+   ],
+   "bytes": 619924,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/flower_gazania",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "flowers_b": {
+   "kind": "grass",
+   "file": "assets/models/flowers_b.glb",
+   "variants": [
+    {
+     "name": "flower_ursinia_a_LOD0",
+     "size": [
+      0.43,
+      0.16,
+      0.34
+     ],
+     "tris": 10635
+    },
+    {
+     "name": "flower_ursinia_b_LOD0",
+     "size": [
+      0.28,
+      0.13,
+      0.26
+     ],
+     "tris": 5808
+    },
+    {
+     "name": "flower_ursinia_c_LOD0",
+     "size": [
+      0.26,
+      0.15,
+      0.2
+     ],
+     "tris": 4259
+    },
+    {
+     "name": "flower_ursinia_d_LOD0",
+     "size": [
+      0.19,
+      0.13,
+      0.15
+     ],
+     "tris": 2267
+    },
+    {
+     "name": "flower_ursinia_e_LOD0",
+     "size": [
+      0.14,
+      0.07,
+      0.16
+     ],
+     "tris": 1964
+    }
+   ],
+   "bytes": 501004,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/flower_ursinia",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "flowers_c": {
+   "kind": "grass",
+   "file": "assets/models/flowers_c.glb",
+   "variants": [
+    {
+     "name": "flower_heliophila_large",
+     "size": [
+      1.66,
+      0.4,
+      1.42
+     ],
+     "tris": 17939
+    },
+    {
+     "name": "flower_heliophila_medium",
+     "size": [
+      0.67,
+      0.37,
+      0.6
+     ],
+     "tris": 11243
+    },
+    {
+     "name": "flower_heliophila_small",
+     "size": [
+      0.34,
+      0.27,
+      0.27
+     ],
+     "tris": 6073
+    }
+   ],
+   "bytes": 502348,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/flower_heliophila",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "dandelion": {
+   "kind": "grass",
+   "file": "assets/models/dandelion.glb",
+   "variants": [
+    {
+     "name": "dandelion_01_a_LOD0",
+     "size": [
+      0.22,
+      0.16,
+      0.26
+     ],
+     "tris": 9346
+    },
+    {
+     "name": "dandelion_01_b_LOD0",
+     "size": [
+      0.2,
+      0.11,
+      0.22
+     ],
+     "tris": 9343
+    },
+    {
+     "name": "dandelion_01_c_LOD0",
+     "size": [
+      0.17,
+      0.1,
+      0.17
+     ],
+     "tris": 1272
+    },
+    {
+     "name": "dandelion_01_d_LOD0",
+     "size": [
+      0.12,
+      0.06,
+      0.14
+     ],
+     "tris": 1041
+    },
+    {
+     "name": "dandelion_01_e_LOD0",
+     "size": [
+      0.21,
+      0.05,
+      0.21
+     ],
+     "tris": 831
+    }
+   ],
+   "bytes": 556924,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/dandelion_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "bush_dry": {
+   "kind": "shrub",
+   "file": "assets/models/bush_dry.glb",
+   "variants": [
+    {
+     "name": "wild_rooibos_bush_a",
+     "size": [
+      0.7,
+      0.54,
+      0.84
+     ],
+     "tris": 13151
+    },
+    {
+     "name": "wild_rooibos_bush_b",
+     "size": [
+      0.52,
+      0.54,
+      0.47
+     ],
+     "tris": 6287
+    },
+    {
+     "name": "wild_rooibos_bush_c",
+     "size": [
+      0.43,
+      0.45,
+      0.47
+     ],
+     "tris": 4204
+    },
+    {
+     "name": "wild_rooibos_bush_d",
+     "size": [
+      0.33,
+      0.42,
+      0.38
+     ],
+     "tris": 2684
+    },
+    {
+     "name": "wild_rooibos_bush_e",
+     "size": [
+      0.28,
+      0.31,
+      0.17
+     ],
+     "tris": 1193
+    }
+   ],
+   "bytes": 689504,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wild_rooibos_bush",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "nettle": {
+   "kind": "fern",
+   "file": "assets/models/nettle.glb",
+   "variants": [
+    {
+     "name": "nettle_plant_medium_a_LOD0",
+     "size": [
+      0.08,
+      0.13,
+      0.09
+     ],
+     "tris": 5896
+    },
+    {
+     "name": "nettle_plant_medium_b_LOD0",
+     "size": [
+      0.07,
+      0.1,
+      0.07
+     ],
+     "tris": 5664
+    },
+    {
+     "name": "nettle_plant_small_a_LOD0",
+     "size": [
+      0.06,
+      0.06,
+      0.04
+     ],
+     "tris": 3592
+    },
+    {
+     "name": "nettle_plant_small_b_LOD0",
+     "size": [
+      0.06,
+      0.02,
+      0.04
+     ],
+     "tris": 1088
+    },
+    {
+     "name": "nettle_plant_tall_a_LOD0",
+     "size": [
+      0.1,
+      0.22,
+      0.09
+     ],
+     "tris": 6984
+    },
+    {
+     "name": "nettle_plant_tall_b_LOD0",
+     "size": [
+      0.08,
+      0.19,
+      0.09
+     ],
+     "tris": 8080
+    }
+   ],
+   "bytes": 607600,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/nettle_plant",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "succulent_a": {
+   "kind": "grass",
+   "file": "assets/models/succulent_a.glb",
+   "variants": [
+    {
+     "name": "crystalline_iceplant_a_LOD0",
+     "size": [
+      0.28,
+      0.08,
+      0.32
+     ],
+     "tris": 3076
+    },
+    {
+     "name": "crystalline_iceplant_b_LOD0",
+     "size": [
+      0.28,
+      0.07,
+      0.31
+     ],
+     "tris": 2576
+    },
+    {
+     "name": "crystalline_iceplant_c_LOD0",
+     "size": [
+      0.27,
+      0.06,
+      0.23
+     ],
+     "tris": 2298
+    },
+    {
+     "name": "crystalline_iceplant_d_LOD0",
+     "size": [
+      0.14,
+      0.04,
+      0.18
+     ],
+     "tris": 1888
+    },
+    {
+     "name": "crystalline_iceplant_e_LOD0",
+     "size": [
+      0.15,
+      0.03,
+      0.11
+     ],
+     "tris": 1356
+    },
+    {
+     "name": "crystalline_iceplant_f_LOD0",
+     "size": [
+      0.11,
+      0.03,
+      0.09
+     ],
+     "tris": 852
+    },
+    {
+     "name": "crystalline_iceplant_g_LOD0",
+     "size": [
+      0.11,
+      0.03,
+      0.09
+     ],
+     "tris": 600
+    },
+    {
+     "name": "crystalline_iceplant_h_LOD0",
+     "size": [
+      0.05,
+      0.02,
+      0.06
+     ],
+     "tris": 448
+    }
+   ],
+   "bytes": 607480,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/crystalline_iceplant",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "succulent_b": {
+   "kind": "shrub",
+   "file": "assets/models/succulent_b.glb",
+   "variants": [
+    {
+     "name": "cheiridopsis_succulent_a_LOD0",
+     "size": [
+      0.2,
+      0.19,
+      0.18
+     ],
+     "tris": 1567
+    },
+    {
+     "name": "cheiridopsis_succulent_b_LOD0",
+     "size": [
+      0.24,
+      0.17,
+      0.24
+     ],
+     "tris": 1676
+    },
+    {
+     "name": "cheiridopsis_succulent_c_LOD0",
+     "size": [
+      0.24,
+      0.2,
+      0.26
+     ],
+     "tris": 2566
+    },
+    {
+     "name": "cheiridopsis_succulent_d_LOD0",
+     "size": [
+      0.35,
+      0.25,
+      0.35
+     ],
+     "tris": 4345
+    },
+    {
+     "name": "cheiridopsis_succulent_e_LOD0",
+     "size": [
+      0.39,
+      0.23,
+      0.35
+     ],
+     "tris": 4707
+    },
+    {
+     "name": "cheiridopsis_succulent_f_LOD0",
+     "size": [
+      0.45,
+      0.23,
+      0.4
+     ],
+     "tris": 4149
+    },
+    {
+     "name": "cheiridopsis_succulent_g_LOD0",
+     "size": [
+      0.51,
+      0.27,
+      0.42
+     ],
+     "tris": 5307
+    },
+    {
+     "name": "cheiridopsis_succulent_h_LOD0",
+     "size": [
+      0.6,
+      0.24,
+      0.53
+     ],
+     "tris": 6659
+    },
+    {
+     "name": "cheiridopsis_succulent_i_LOD0",
+     "size": [
+      0.51,
+      0.27,
+      0.55
+     ],
+     "tris": 6849
+    }
+   ],
+   "bytes": 788784,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/cheiridopsis_succulent",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "drybranch": {
+   "kind": "rock",
+   "file": "assets/models/drybranch.glb",
+   "variants": [
+    {
+     "name": "dry_branches_medium_01_c",
+     "size": [
+      0.13,
+      0.14,
+      0.78
+     ],
+     "tris": 3368
+    },
+    {
+     "name": "dry_branches_medium_01_b",
+     "size": [
+      0.15,
+      0.14,
+      1.04
+     ],
+     "tris": 3152
+    },
+    {
+     "name": "dry_branches_medium_01_a",
+     "size": [
+      0.32,
+      0.34,
+      1.3
+     ],
+     "tris": 3559
+    }
+   ],
+   "bytes": 757164,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/dry_branches_medium_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "dboulder_a": {
+   "kind": "rock",
+   "file": "assets/models/dboulder_a.glb",
+   "variants": [
+    {
+     "name": "dboulder_a",
+     "size": [
+      2.53,
+      0.88,
+      1.23
+     ],
+     "tris": 11755
+    }
+   ],
+   "bytes": 761984,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/namaqualand_boulder_02",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "dboulder_b": {
+   "kind": "rock",
+   "file": "assets/models/dboulder_b.glb",
+   "variants": [
+    {
+     "name": "dboulder_b",
+     "size": [
+      2.52,
+      1.9,
+      2.5
+     ],
+     "tris": 11812
+    }
+   ],
+   "bytes": 604424,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/namaqualand_boulder_04",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "dstones": {
+   "kind": "rock",
+   "file": "assets/models/dstones.glb",
+   "variants": [
+    {
+     "name": "namaqualand_rocks_02_a",
+     "size": [
+      0.23,
+      0.15,
+      0.22
+     ],
+     "tris": 6866
+    },
+    {
+     "name": "namaqualand_rocks_02_b",
+     "size": [
+      0.22,
+      0.08,
+      0.16
+     ],
+     "tris": 7050
+    },
+    {
+     "name": "namaqualand_rocks_02_c",
+     "size": [
+      0.21,
+      0.09,
+      0.17
+     ],
+     "tris": 5608
+    },
+    {
+     "name": "namaqualand_rocks_02_d",
+     "size": [
+      0.2,
+      0.12,
+      0.16
+     ],
+     "tris": 9840
+    }
+   ],
+   "bytes": 910080,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/namaqualand_rocks_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "dcliff_a": {
+   "kind": "cliffrock",
+   "file": "assets/models/dcliff_a.glb",
+   "variants": [
+    {
+     "name": "dcliff_a",
+     "size": [
+      8.28,
+      4.96,
+      4.39
+     ],
+     "tris": 18864
+    }
+   ],
+   "bytes": 613500,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/namaqualand_cliff_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "dcliff_b": {
+   "kind": "cliffrock",
+   "file": "assets/models/dcliff_b.glb",
+   "variants": [
+    {
+     "name": "dcliff_b",
+     "size": [
+      20.23,
+      7.18,
+      6.59
+     ],
+     "tris": 23284
+    }
+   ],
+   "bytes": 776860,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/namaqualand_cliff_02",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "streetlamp": {
+   "kind": "prop",
+   "file": "assets/models/streetlamp.glb",
+   "variants": [
+    {
+     "name": "streetlamp",
+     "size": [
+      0.7,
+      3.87,
+      0.39
+     ],
+     "tris": 15584
+    }
+   ],
+   "bytes": 317764,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/street_lamp_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "bench": {
+   "kind": "prop",
+   "file": "assets/models/bench.glb",
+   "variants": [
+    {
+     "name": "bench",
+     "size": [
+      1.16,
+      0.89,
+      0.5
+     ],
+     "tris": 630
+    }
+   ],
+   "bytes": 288884,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/painted_wooden_bench",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "picnic": {
+   "kind": "prop",
+   "file": "assets/models/picnic.glb",
+   "variants": [
+    {
+     "name": "picnic",
+     "size": [
+      2.24,
+      0.75,
+      3.02
+     ],
+     "tris": 10210
+    }
+   ],
+   "bytes": 591792,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wooden_picnic_table",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "pier": {
+   "kind": "prop",
+   "file": "assets/models/pier.glb",
+   "variants": [
+    {
+     "name": "pier",
+     "size": [
+      3.1,
+      7.52,
+      19.03
+     ],
+     "tris": 50855
+    }
+   ],
+   "bytes": 1679048,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/modular_wooden_pier",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "ship_b": {
+   "kind": "ship",
+   "file": "assets/models/ship_b.glb",
+   "variants": [
+    {
+     "name": "ship_b",
+     "size": [
+      24.07,
+      24.66,
+      6.81
+     ],
+     "tris": 55327
+    }
+   ],
+   "bytes": 1987656,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/dutch_ship_medium",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "statue": {
+   "kind": "prop",
+   "file": "assets/models/statue.glb",
+   "variants": [
+    {
+     "name": "statue",
+     "size": [
+      1.48,
+      1.74,
+      1.56
+     ],
+     "tris": 13868
+    }
+   ],
+   "bytes": 960520,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/gothic_statue",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "wine_barrel": {
+   "kind": "prop",
+   "file": "assets/models/wine_barrel.glb",
+   "variants": [
+    {
+     "name": "wine_barrel",
+     "size": [
+      0.74,
+      0.87,
+      0.76
+     ],
+     "tris": 10820
+    }
+   ],
+   "bytes": 403332,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wine_barrel_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "bucket": {
+   "kind": "prop",
+   "file": "assets/models/bucket.glb",
+   "variants": [
+    {
+     "name": "bucket",
+     "size": [
+      0.37,
+      0.55,
+      0.34
+     ],
+     "tris": 5116
+    }
+   ],
+   "bytes": 369480,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wooden_bucket_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "basket": {
+   "kind": "prop",
+   "file": "assets/models/basket.glb",
+   "variants": [
+    {
+     "name": "basket",
+     "size": [
+      0.38,
+      0.12,
+      0.3
+     ],
+     "tris": 12594
+    }
+   ],
+   "bytes": 483172,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wicker_basket_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "lantern_b": {
+   "kind": "prop",
+   "file": "assets/models/lantern_b.glb",
+   "variants": [
+    {
+     "name": "lantern_b",
+     "size": [
+      0.22,
+      0.53,
+      0.23
+     ],
+     "tris": 8321
+    }
+   ],
+   "bytes": 550520,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wooden_lantern_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "planter": {
+   "kind": "prop",
+   "file": "assets/models/planter.glb",
+   "variants": [
+    {
+     "name": "planter",
+     "size": [
+      0.91,
+      0.42,
+      0.41
+     ],
+     "tris": 8094
+    }
+   ],
+   "bytes": 415436,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/planter_box_01",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "chest": {
+   "kind": "prop",
+   "file": "assets/models/chest.glb",
+   "variants": [
+    {
+     "name": "chest",
+     "size": [
+      0.96,
+      0.62,
+      0.52
+     ],
+     "tris": 23923
+    }
+   ],
+   "bytes": 833300,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/treasure_chest",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "crate_b": {
+   "kind": "prop",
+   "file": "assets/models/crate_b.glb",
+   "variants": [
+    {
+     "name": "crate_b",
+     "size": [
+      0.53,
+      0.46,
+      1.17
+     ],
+     "tris": 5176
+    }
+   ],
+   "bytes": 363284,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wooden_crate_02",
+   "license_note": "Poly Haven CC0 1.0"
+  },
+  "cottage_stone": {
+   "kind": "building",
+   "file": "assets/models/cottage_stone.glb",
+   "variants": [
+    {
+     "name": "cottage_stone",
+     "size": [
+      8.72,
+      7.07,
+      7.08
+     ],
+     "tris": 3084
+    }
+   ],
+   "bytes": 2244800,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/castle_brick_07",
+    "https://polyhaven.com/a/dark_wood",
+    "https://polyhaven.com/a/roof_slates_02",
+    "https://polyhaven.com/a/stone_wall_04",
+    "https://polyhaven.com/a/wooden_gate"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "house_timber": {
+   "kind": "building",
+   "file": "assets/models/house_timber.glb",
+   "variants": [
+    {
+     "name": "house_timber",
+     "size": [
+      10.02,
+      10.97,
+      8.58
+     ],
+     "tris": 6260
+    }
+   ],
+   "bytes": 2906740,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/castle_brick_07",
+    "https://polyhaven.com/a/clay_roof_tiles_02",
+    "https://polyhaven.com/a/dark_wood",
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/plastered_wall_03",
+    "https://polyhaven.com/a/stone_wall_04",
+    "https://polyhaven.com/a/wooden_gate"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "house_plaster": {
+   "kind": "building",
+   "file": "assets/models/house_plaster.glb",
+   "variants": [
+    {
+     "name": "house_plaster",
+     "size": [
+      7.64,
+      6.01,
+      7
+     ],
+     "tris": 3028
+    }
+   ],
+   "bytes": 1957588,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/clay_roof_tiles_02",
+    "https://polyhaven.com/a/dark_wood",
+    "https://polyhaven.com/a/distressed_painted_planks",
+    "https://polyhaven.com/a/stone_wall_04",
+    "https://polyhaven.com/a/white_plaster_rough_01"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "cabin_log": {
+   "kind": "building",
+   "file": "assets/models/cabin_log.glb",
+   "variants": [
+    {
+     "name": "cabin_log",
+     "size": [
+      6.88,
+      5.8,
+      7.71
+     ],
+     "tris": 2036
+    }
+   ],
+   "bytes": 2636064,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/dark_wood",
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/roof_planks",
+    "https://polyhaven.com/a/rustic_stone_wall",
+    "https://polyhaven.com/a/stone_wall_04",
+    "https://polyhaven.com/a/weathered_planks",
+    "https://polyhaven.com/a/wood_trunk_wall",
+    "https://polyhaven.com/a/wooden_gate"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "barn": {
+   "kind": "building",
+   "file": "assets/models/barn.glb",
+   "variants": [
+    {
+     "name": "barn",
+     "size": [
+      9.16,
+      8.42,
+      13
+     ],
+     "tris": 2236
+    }
+   ],
+   "bytes": 1740980,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/dark_wood",
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/roof_planks",
+    "https://polyhaven.com/a/rustic_stone_wall",
+    "https://polyhaven.com/a/weathered_plank_siding",
+    "https://polyhaven.com/a/weathered_planks"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "shed": {
+   "kind": "building",
+   "file": "assets/models/shed.glb",
+   "variants": [
+    {
+     "name": "shed",
+     "size": [
+      3.48,
+      3.07,
+      3.17
+     ],
+     "tris": 548
+    }
+   ],
+   "bytes": 1197096,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/dark_wood",
+    "https://polyhaven.com/a/roof_planks",
+    "https://polyhaven.com/a/rustic_stone_wall",
+    "https://polyhaven.com/a/weathered_planks",
+    "https://polyhaven.com/a/wooden_gate"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "market_stall": {
+   "kind": "prop",
+   "file": "assets/models/market_stall.glb",
+   "variants": [
+    {
+     "name": "market_stall",
+     "size": [
+      3.4,
+      2.71,
+      2.51
+     ],
+     "tris": 508
+    }
+   ],
+   "bytes": 1430500,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/rough_linen",
+    "https://polyhaven.com/a/weathered_planks"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "well": {
+   "kind": "prop",
+   "file": "assets/models/well.glb",
+   "variants": [
+    {
+     "name": "well",
+     "size": [
+      2.12,
+      2.7,
+      1.76
+     ],
+     "tris": 920
+    }
+   ],
+   "bytes": 2017460,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/castle_brick_07",
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/roof_planks",
+    "https://polyhaven.com/a/rustic_stone_wall",
+    "https://polyhaven.com/a/weathered_planks"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "fence": {
+   "kind": "prop",
+   "file": "assets/models/fence.glb",
+   "variants": [
+    {
+     "name": "fence",
+     "size": [
+      3.14,
+      1.52,
+      0.13
+     ],
+     "tris": 176
+    }
+   ],
+   "bytes": 703004,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/weathered_planks"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "bridge_wood": {
+   "kind": "building",
+   "file": "assets/models/bridge_wood.glb",
+   "variants": [
+    {
+     "name": "bridge_wood",
+     "size": [
+      12.05,
+      3.36,
+      2.4
+     ],
+     "tris": 2396
+    }
+   ],
+   "bytes": 768220,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/weathered_planks"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "bridge_stone": {
+   "kind": "building",
+   "file": "assets/models/bridge_stone.glb",
+   "variants": [
+    {
+     "name": "bridge_stone",
+     "size": [
+      14.21,
+      3.71,
+      3.22
+     ],
+     "tris": 1084
+    }
+   ],
+   "bytes": 690436,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/castle_brick_07"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "ruins": {
+   "kind": "building",
+   "file": "assets/models/ruins.glb",
+   "variants": [
+    {
+     "name": "ruins",
+     "size": [
+      13.39,
+      4.88,
+      9.61
+     ],
+     "tris": 4532
+    }
+   ],
+   "bytes": 1205100,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/cobblestone_floor_04",
+    "https://polyhaven.com/a/rustic_stone_wall"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "cart": {
+   "kind": "prop",
+   "file": "assets/models/cart.glb",
+   "variants": [
+    {
+     "name": "cart",
+     "size": [
+      3.75,
+      1.24,
+      1.76
+     ],
+     "tris": 1556
+    }
+   ],
+   "bytes": 740208,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/medieval_wood",
+    "https://polyhaven.com/a/weathered_planks"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
+  },
+  "hay_bale": {
+   "kind": "prop",
+   "file": "assets/models/hay_bale.glb",
+   "variants": [
+    {
+     "name": "hay_bale",
+     "size": [
+      1.5,
+      1.5,
+      1.2
+     ],
+     "tris": 92
+    }
+   ],
+   "bytes": 811672,
+   "license": "CC0",
+   "source": "engine/tools/make_buildings.py (모양 직접 제작, CC0)",
+   "textures_from": [
+    "https://polyhaven.com/a/reed_roof_04"
+   ],
+   "license_note": "모양 CC0(직접 제작), 그림 Poly Haven CC0"
   }
  },
  "water_normal": "assets/textures/water_normal.jpg"

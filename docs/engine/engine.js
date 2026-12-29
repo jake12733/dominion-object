@@ -22,12 +22,15 @@ export async function mountEngine(el, opts = {}) {
   if (base && /\.json(\?|$)/.test(base)) { const u = new URL(base, location.href); sceneFile = decodeURIComponent(u.pathname.split('/').pop()); base = new URL('.', u).href; }
   else if (base) base = new URL(base.replace(/\/?$/, '/'), location.href).href;
   const appBase = opts.assetBase || new URL('../', import.meta.url).href, blobs = new Map();
+  // 폰(낮은 품질): assets/lite.json 대응표로 가벼운 판(모델 그림 512·잎 1/4, 땅 그림 1K, HDRI 1K)을 읽음. 표가 없거나 빠진 파일은 원래 것.
+  const lite = !hi && opts.lite !== false ? await fetch(new URL('assets/lite.json', appBase)).then(r => r.ok ? r.json() : null, () => null) : null;
+  stats.lite = !!lite;
   function urlOf(p) {
     if (!p) return null;
     if (/^(https?:|blob:|data:)/.test(p)) return p;
     const k = p.replace(/^\.?\//, '');
     if (files && files.has(k)) { if (!blobs.has(k)) blobs.set(k, URL.createObjectURL(files.get(k))); return blobs.get(k); }
-    if (k.startsWith('assets/')) return new URL(k, appBase).href;
+    if (k.startsWith('assets/')) return new URL((lite && lite[k]) || k, appBase).href;
     return base ? new URL(k, base).href : null;
   }
 
@@ -49,7 +52,9 @@ export async function mountEngine(el, opts = {}) {
   const gltfLoader = new T.GLTFLoader().setMeshoptDecoder(T.MeshoptDecoder), gcache = new Map();
   const loadGLB = p => { const u = urlOf(p); if (!u) return Promise.reject(new Error('파일 없음: ' + p)); if (!gcache.has(u)) gcache.set(u, gltfLoader.loadAsync(u)); return gcache.get(u); };
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  async function tex(p, { srgb = false, max = 0, alpha = false } = {}) {
+  const texs = new Map();   // 같은 그림을 두 층이 쓰면 한 번만 받음
+  const tex = (p, o = {}) => { const k = urlOf(p) + '|' + !!o.srgb + '|' + (o.max || 0); if (!texs.has(k)) texs.set(k, loadTex(p, o)); return texs.get(k); };
+  async function loadTex(p, { srgb = false, max = 0 } = {}) {
     const r = await fetch(urlOf(p)); if (!r.ok) throw new Error(p + ' ' + r.status);
     const o = { imageOrientation: 'flipY', colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
     if (max) Object.assign(o, { resizeWidth: max, resizeHeight: max, resizeQuality: 'high' });

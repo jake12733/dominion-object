@@ -1,4 +1,5 @@
 # 자산 한 번 손질(웹용): 땅 텍스처, HDRI(+해 방향·지평선 색 계산), 물결 노멀맵, 나무 빌보드 아틀라스, library.json
+# 폰용 가벼운 판: 땅 텍스처 1K(거칠기 512), HDRI 1K -> docs/assets/lite/..., 대응표 docs/assets/lite.json (모델 lite 는 prep_models.mjs 가 만듦)
 # 쓰기: python prep_textures.py <폴리헤이븐 캐시> <작업 폴더(blender_prep·prep_models 결과)> <docs 폴더> <library.json 경로>
 import json, math, os, shutil, sys
 import numpy as np
@@ -9,7 +10,10 @@ cache, prep, docs, lib_path = sys.argv[1:5]
 man = json.load(open(os.path.join(cache, "assets.json"), encoding="utf-8"))
 A = os.path.join(docs, "assets")
 SRC = "https://polyhaven.com/a/"
-lib = {"version": 1, "license_note": "모든 자산 CC0 1.0 (Poly Haven), 상업 사용 가능", "textures": {}, "hdris": {}, "models": {}}
+lib = {"version": 1, "license_note": "모든 자산 CC0 1.0, 상업 사용 가능. 땅·하늘·모델은 Poly Haven(https://polyhaven.com/license), "
+       "건물·구조물·선인장 모양은 engine/tools/make_buildings.py 로 직접 만들어 CC0 로 공개(그림은 Poly Haven CC0). 자산마다 license·source 참고",
+       "textures": {}, "hdris": {}, "models": {}}
+lite = {}                                                      # 원래 경로 -> 폰용 경로
 
 
 def out(rel):
@@ -19,12 +23,11 @@ def out(rel):
 # 1) 땅 텍스처: 2K 색·노멀(JPEG 82), 1K 거칠기
 for role, t in man["textures"].items():
     d = {}
-    for k, size, q in (("diff", 2048, 82), ("nor", 2048, 88), ("rough", 1024, 85)):
-        rel = f"textures/{t['id']}/{k}_{size // 1024}k.jpg"
+    for k, size, q, lsize, lq in (("diff", 2048, 82, 1024, 80), ("nor", 2048, 88, 1024, 84), ("rough", 1024, 85, 512, 80)):
+        rel = f"textures/{t['id']}/{k}_{size // 1024}k.jpg"; lrel = f"lite/textures/{t['id']}/{k}_{lsize}.jpg"
         im = Image.open(os.path.join(cache, t[k])).convert("RGB")
-        if im.size[0] != size:
-            im = im.resize((size, size), Image.LANCZOS)
-        im.save(out(rel), quality=q, optimize=True); d[k] = "assets/" + rel
+        (im if im.size[0] == size else im.resize((size, size), Image.LANCZOS)).save(out(rel), quality=q, optimize=True); d[k] = "assets/" + rel
+        im.resize((lsize, lsize), Image.LANCZOS).save(out(lrel), quality=lq, optimize=True); lite["assets/" + rel] = "assets/" + lrel
     lib["textures"][role] = {"id": t["id"], "tile": t["tile"], **d, "license": "CC0", "source": SRC + t["id"]}
 
 
@@ -48,6 +51,7 @@ def read_hdr(path):
 
 for role, h in man["hdris"].items():
     rel = f"hdri/{h['id']}_2k.hdr"; shutil.copyfile(os.path.join(cache, h["render"]), out(rel))
+    lrel = f"lite/hdri/{h['id']}_1k.hdr"; shutil.copyfile(os.path.join(cache, h["web"]), out(lrel)); lite["assets/" + rel] = "assets/" + lrel
     a = read_hdr(os.path.join(cache, h["web"])); H, W = a.shape[:2]
     lum = a @ np.array([0.2126, 0.7152, 0.0722], np.float32)
     py, px = np.unravel_index(np.argmax(lum), lum.shape)
@@ -76,12 +80,30 @@ models = json.load(open(os.path.join(prep, "models.json"), encoding="utf-8"))
 bb = json.load(open(os.path.join(prep, "blender_prep.json"), encoding="utf-8"))
 KIND = {"tree": "tree", "pine": "tree", "grass": "grass", "fern": "fern", "shrub_a": "shrub", "shrub_b": "shrub", "rocks": "rock", "boulder": "rock",
         "cliff_a": "cliffrock", "cliff_b": "cliffrock", "stump": "prop", "log": "prop", "firepit": "prop", "table": "prop", "lantern": "prop",
-        "ship": "ship", "barrels": "prop", "crate": "prop", "castle": "building", "lighthouse": "building"}
-PHID = {"castle": "modular_fort_01", "lighthouse": "modular_fort_01 + Lantern_01"}
+        "ship": "ship", "barrels": "prop", "crate": "prop", "castle": "building", "lighthouse": "building",
+        # v3. kind 는 엔진 동작: tree(빌보드+바람), grass/fern/shrub(거리로 거름+바람), plant(늘 보임, 바람 없음), rock/cliffrock/prop/building/ship(늘 보임)
+        "broadleaf": "tree", "jacaranda": "tree", "deadtree": "tree", "quiver": "tree", "palm": "tree", "cactus": "plant",
+        "flowers_a": "grass", "flowers_b": "grass", "flowers_c": "grass", "dandelion": "grass", "succulent_a": "grass", "bush_dry": "shrub",
+        "succulent_b": "shrub", "nettle": "fern", "drybranch": "rock", "dboulder_a": "rock", "dboulder_b": "rock", "dstones": "rock",
+        "dcliff_a": "cliffrock", "dcliff_b": "cliffrock", "streetlamp": "prop", "bench": "prop", "picnic": "prop", "pier": "prop", "ship_b": "ship",
+        "statue": "prop", "wine_barrel": "prop", "bucket": "prop", "basket": "prop", "lantern_b": "prop", "planter": "prop", "chest": "prop",
+        "crate_b": "prop", "cottage_stone": "building", "house_timber": "building", "house_plaster": "building", "cabin_log": "building",
+        "barn": "building", "shed": "building", "ruins": "building", "bridge_wood": "building", "bridge_stone": "building", "market_stall": "prop",
+        "well": "prop", "fence": "prop", "cart": "prop", "hay_bale": "prop"}
+PHID = {"castle": "modular_fort_01", "lighthouse": "modular_fort_01 + Lantern_01", "deadtree": "jacaranda_tree (잎을 뺌)"}
+bld = json.load(open(os.path.join(prep, "buildings", "buildings.json"), encoding="utf-8")) if os.path.exists(os.path.join(prep, "buildings", "buildings.json")) else {}
 for mid, m in models.items():
-    e = {"kind": KIND[mid], "file": m["file"], "variants": m["variants"], "bytes": m["bytes"], "license": "CC0",
-         "source": SRC + (PHID.get(mid) or man["models"][mid]["id"]).split(" ")[0]}
-    if mid in ("tree", "pine"):
+    if mid not in KIND:
+        continue
+    e = {"kind": KIND[mid], "file": m["file"], "variants": m["variants"], "bytes": m["bytes"], "license": "CC0"}
+    if mid in bld:          # 자체 제작 모양 + Poly Haven 그림
+        e["source"] = "engine/tools/make_buildings.py (모양 직접 제작, CC0)"; e["textures_from"] = [SRC + x for x in bld[mid]["textures"]]
+        e["license_note"] = "모양 CC0(직접 제작), 그림 Poly Haven CC0" if bld[mid]["textures"] else "CC0(직접 제작)"
+    else:
+        e["source"] = SRC + (PHID.get(mid) or man["models"][mid]["id"]).split(" ")[0]; e["license_note"] = "Poly Haven CC0 1.0"
+    if m.get("lite"):
+        lite[m["file"]] = m["lite"]
+    if mid in ("tree", "pine", "broadleaf", "jacaranda", "deadtree", "quiver", "palm"):
         bbs = sorted([k for k in bb if k.startswith(mid + "_")], key=lambda k: int(k.split("_")[1]))
         for v in e["variants"]:                                   # 높이가 가장 가까운 빌보드와 짝
             k = min(bbs, key=lambda k: abs(bb[k]["height"] - v["size"][1])); vi = k.split("_")[1]
@@ -94,6 +116,7 @@ for mid, m in models.items():
     lib["models"][mid] = e
 
 json.dump(lib, open(lib_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+json.dump(lite, open(out("lite.json"), "w", encoding="utf-8"), indent=0)
 tot = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(A) for f in fs)
 big = max(((os.path.getsize(os.path.join(r, f)), f) for r, _, fs in os.walk(A) for f in fs))
 print("prep_textures ok", round(tot / 1048576, 1), "MB total, biggest", round(big[0] / 1048576, 1), "MB", big[1])
