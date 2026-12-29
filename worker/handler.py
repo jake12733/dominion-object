@@ -13,6 +13,7 @@ READY = "/tmp/dobj_ready"
 CU130 = "/tmp/dobj_cu130"  # start.sh 가 torch cu130 으로 바꿨을 때만 생김 (GPU 로 모양 정리가 빨라 고해상도 요철 굽기를 켠다)
 GLTFPACK = f"{V}/bin/gltfpack"  # zeux/meshoptimizer gltfpack 1.3 (MIT)
 PIXAL = "/runpod-volume/models/diffusion_models/pixal3d_bf16.safetensors"  # TencentARC Pixal3D (MIT): 사진 픽셀을 3D 로 되쏘아 앞모습이 사진과 맞음. TRELLIS.2 와 뼈대·VAE 가 같아 모델과 조건 노드만 바꿈
+DA3 = "/runpod-volume/models/geometry_estimation/depth_anything_3_small.safetensors"  # Depth Anything 3 Small (Apache-2.0): Pixal3D 에 줄 사진 화각을 잼 (custom_nodes/dobj_fix.py DobjFov)
 ENGINE = f"{V}/engine"  # 배경 엔진: compose.py, library.json, spec_prompt.md
 
 
@@ -63,7 +64,7 @@ TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "se
 # 사진 1장은 Pixal3D 로 (2026-12-30, 물건 8개로 정함). fill: 틈 메우기(20 이면 곰 한 마리에 관통 구멍 137개, 3 이하면 컵 입구까지 막음),
 # hard: 윤곽을 딱 자름(흐린 테두리가 귀 뒤 검은 얼룩이 됨), blur: 모양 만들 때만 사진을 뭉갬(털·천 무늬가 울퉁불퉁 새겨지지 않게)
 # ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음, padding: 조각 사이 여백
-PX = dict(fill=5, hard=0.9, blur=3, ao=False, padding=8, fov=35)
+PX = dict(fill=5, hard=0.9, blur=3, ao=False, padding=8)
 PX_FAST = dict(steps=(12, 12, 5, 6), hi=512)  # high 말고 나머지: 걸음 수를 줄이고 요철용 모양도 512 로 (A40 에서 57초 -> 41초, 눈에 띄는 차이 없음)
 
 
@@ -529,8 +530,12 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     if q.get("sign") in ("sdf", "solid"):  # udf 는 안팎 두 겹 껍질이 남아 얼룩이 짐: solid 는 한 겹으로 닫음 (ComfyUI 공식 TRELLIS.2 틀과 같음)
         i = wf["241"]["inputs"]; [i.pop(k) for k in [k for k in i if k.startswith("sign_mode.")]]; i["sign_mode"] = q["sign"]
         i.update({"sign_mode.qef": False, "sign_mode.fill": max(0.0, min(1000.0, q.get("fill", 20.0)))} if q["sign"] == "solid" else {"sign_mode.qef": True, "sign_mode.manifold": False})
-    if px:  # ComfyUI 공식 Pixal3D 틀과 같은 연결. 화각은 고정값: 공식 틀이 쓰는 MoGe 는 가중치가 비상업 전용(CC BY-NC-SA 4.0)이라 못 씀
-        fov = extra["fov"] = max(15.0, min(75.0, q["fov"]))
+    if px:  # ComfyUI 공식 Pixal3D 틀과 같은 연결. 화각은 공식 틀의 MoGe(가중치가 비상업 전용) 대신 DA3 로 잼. 화각이 틀리면 안 보이는 옆이 망가짐(23도 로봇을 35도로 넣으면 바퀴가 무너짐)
+        fov = max(15.0, min(75.0, q["fov"])) if q.get("fov") else 32.0
+        if not q.get("fov") and os.path.exists(DA3):
+            wf["55"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3), "weight_dtype": "fp32"}}
+            wf["242"] = {"class_type": "DobjFov", "inputs": {"da3_model": ["55", 0], "image": ["122", 0], "mask": wf["312"]["inputs"]["masks"], "pad_factor": wf["312"]["inputs"]["pad_factor"]}}
+            fov = ["242", 0]
         wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
         wf["299"] = {"class_type": "Pixal3DConditioning", "inputs": dict(wf["299"]["inputs"], camera_angle_x=fov)}
         if q["hard"]:
@@ -578,6 +583,8 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
             wf["702"] = {"class_type": "SaveImage", "inputs": {"images": ["704", 0], "filename_prefix": "dobj/mask"}}
             wf["705"] = {"class_type": "ImageCropToMask", "inputs": dict(c, width=2048, height=2048)}  # 입힐 사진은 두 배로 또렷하게
             wf["700"]["inputs"]["images"] = ["705", 0]
+            if isinstance(fov, list):
+                wf["703"] = {"class_type": "PreviewAny", "inputs": {"source": fov}}
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
         wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
     wf["322"]["inputs"]["filename_prefix"] = f"dobj/{name[:-4]}"
@@ -588,7 +595,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
             if extra is not None and v.get("700", {}).get("images"):
                 extra["crop"] = view(v["700"]["images"][0])
                 if v.get("702", {}).get("images"):
-                    extra["mask"] = view(v["702"]["images"][0])
+                    extra["mask"] = view(v["702"]["images"][0]); extra["fov"] = float(v["703"]["text"][0]) if isinstance(fov, list) else fov
             yield "glb", glb_jpeg(view(v["322"]["3d"][0]), q.get("jpeg", 88)), p
 
 
