@@ -2,7 +2,7 @@
 # 입력 {"mode":"warm"} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
 #      | {"mode":"scene","prompt":"...","quality":"fast|high"}
 # 결과는 /stream 으로 조각조각 보낸다(한 조각 1MB 제한, /run 결과 10MB 제한 때문)
-import runpod, json, time, os, io, re, sys, copy, base64, random, struct, uuid, shutil, subprocess, urllib.request
+import math, runpod, json, time, os, io, re, sys, copy, base64, random, struct, uuid, shutil, subprocess, urllib.request
 import websocket
 from PIL import Image
 
@@ -54,7 +54,11 @@ Korean: """
 STAGES = {"192": "배경 지우는 중", "56": "모양 파악 중", "3": "뼈대 만드는 중", "18": "형태 만드는 중", "23": "세밀하게 다듬는 중",
           "12": "색 입히는 중", "241": "면 정리 중", "196": "펼치는 중", "147": "텍스처 굽는 중", "224": "요철 굽는 중", "322": "저장 중"}
 QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12, 12, 8, 8)),
-           "high": dict(res=1536, remesh=768, faces=300000, tex=2048, steps=(12, 20, 12, 12))}
+           "high": dict(res=1536, remesh=768, faces=300000, tex=2048, steps=(12, 20, 12, 12)),
+           # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
+           "pro": dict(res=1024, remesh=512, faces=80000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False)}
+TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int}
 
 
 def api(path, body=None):
@@ -203,10 +207,163 @@ def images(inp):
         yield {"type": "image", "i": i, "jpg": base64.b64encode(jpeg(raw)).decode()}
 
 
-def build(name, quality, seed, views=(), faces=None, front=2.0):
+# ---- 앞면 자동 맞추기 (2026-12-30) ----------------------------------------------------------
+# TRELLIS 는 물체를 자기 기준 방향으로 만들어 사진이 본 쪽이 모델마다 다름(-X, +X, 비스듬히 …).
+# 완성 GLB 를 36 방향에서 점으로 그려(바탕색 텍스처) 배경 지운 앞 사진과 견줌:
+#   겉모양 겹침(IoU) + '주된 색과 다른 곳'(눈·코·부리·무늬) 위치의 상관. 앞/뒤가 같은 모양이어도 무늬로 가림.
+# 고른 각도만큼 Y축으로 돌린 뿌리 노드를 씌워 사진이 본 쪽이 +Z 를 보게 함(모양 · 텍스처는 그대로).
+# 로컬 시험(정답 아는 6개: 오리 2 · 곰 3 · Tripo 1)에서 6/6, 한 번 1~2초.
+
+def _og_glb(b):
+    jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); o = 20 + jl
+    bl = struct.unpack_from("<I", b, o)[0]; return j, b[o + 8:o + 8 + bl]
+
+
+def _og_acc(j, binc, i):
+    import numpy as np
+    a = j["accessors"][i]; v = j["bufferViews"][a["bufferView"]]
+    n = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]; dt = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}[a["componentType"]]
+    s = v.get("byteOffset", 0) + a.get("byteOffset", 0); st = v.get("byteStride"); sz = np.dtype(dt).itemsize
+    if st and st != n * sz:
+        raw = np.frombuffer(binc, np.uint8, a["count"] * st, s).reshape(-1, st)[:, :n * sz]
+        return np.ascontiguousarray(raw).view(dt).reshape(-1, n)
+    return np.frombuffer(binc, dt, a["count"] * n, s).reshape(-1, n)
+
+
+def _og_qmat(q):
+    import numpy as np
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def _og_points(j, binc, n=150000, seed=0):
+    """면 위에 면적 비례로 뿌린 점(세계 좌표)과 바탕색"""
+    import numpy as np
+    texc, prims = {}, []
+
+    def tex(ti):
+        if ti not in texc:
+            im = j["images"][j["textures"][ti]["source"]]; v = j["bufferViews"][im["bufferView"]]; s = v.get("byteOffset", 0)
+            texc[ti] = np.asarray(Image.open(io.BytesIO(binc[s:s + v["byteLength"]])).convert("RGB"), np.float32)
+        return texc[ti]
+
+    def visit(ni, M):
+        nd = j["nodes"][ni]
+        if "matrix" in nd:
+            Lm = np.array(nd["matrix"], np.float64).reshape(4, 4).T
+        else:
+            Lm = np.eye(4); Lm[:3, :3] = _og_qmat(nd.get("rotation", [0, 0, 0, 1])) * np.array(nd.get("scale", [1, 1, 1])); Lm[:3, 3] = nd.get("translation", [0, 0, 0])
+        W = M @ Lm
+        if "mesh" in nd:
+            for pr in j["meshes"][nd["mesh"]]["primitives"]:
+                p = _og_acc(j, binc, pr["attributes"]["POSITION"]).astype(np.float64) @ W[:3, :3].T + W[:3, 3]
+                f = _og_acc(j, binc, pr["indices"]).reshape(-1, 3).astype(np.int64) if "indices" in pr else np.arange(len(p)).reshape(-1, 3)
+                pbr = (j.get("materials") or [{}])[pr.get("material", 0)].get("pbrMetallicRoughness", {}); bt = pbr.get("baseColorTexture")
+                uv = _og_acc(j, binc, pr["attributes"]["TEXCOORD_0"]).astype(np.float64) if bt is not None and "TEXCOORD_0" in pr["attributes"] else None
+                prims.append((p, f, uv, tex(bt["index"]) if uv is not None else None, np.array(pbr.get("baseColorFactor", [1, 1, 1, 1])[:3])))
+        for ch in nd.get("children", []):
+            visit(ch, W)
+
+    for ni in j["scenes"][j.get("scene", 0)]["nodes"]:
+        visit(ni, np.eye(4))
+    area = [np.linalg.norm(np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]]), axis=1) for p, f, *_ in prims]
+    tot = sum(a.sum() for a in area); rng = np.random.default_rng(seed); P, C = [], []
+    for (p, f, uv, t, fac), a in zip(prims, area):
+        k = max(1, int(n * a.sum() / tot)); fi = rng.choice(len(f), k, p=a / a.sum())
+        r1, r2 = rng.random(k), rng.random(k); s = np.sqrt(r1); w0, w1, w2 = 1 - s, s * (1 - r2), s * r2; tri = f[fi]
+        P.append(p[tri[:, 0]] * w0[:, None] + p[tri[:, 1]] * w1[:, None] + p[tri[:, 2]] * w2[:, None])
+        if t is not None:
+            u = (uv[tri[:, 0]] * w0[:, None] + uv[tri[:, 1]] * w1[:, None] + uv[tri[:, 2]] * w2[:, None]) % 1.0; h, w = t.shape[:2]
+            C.append(t[np.clip((u[:, 1] * h).astype(int), 0, h - 1), np.clip((u[:, 0] * w).astype(int), 0, w - 1)] * fac)
+        else:
+            C.append(np.tile(fac * 255, (k, 1)))
+    return np.concatenate(P), np.concatenate(C)
+
+
+def _og_fit(img, mask, N):
+    import numpy as np
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 10:
+        return None, None
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1; s = 0.9 * N / max(y1 - y0, x1 - x0)
+    cw, ch = max(1, round((x1 - x0) * s)), max(1, round((y1 - y0) * s)); ox, oy = (N - cw) // 2, (N - ch) // 2
+    I = np.zeros((N, N, 3), np.float32); Mk = np.zeros((N, N), bool)
+    I[oy:oy + ch, ox:ox + cw] = np.asarray(Image.fromarray(img[y0:y1, x0:x1].clip(0, 255).astype(np.uint8)).resize((cw, ch), Image.BILINEAR), np.float32)
+    Mk[oy:oy + ch, ox:ox + cw] = np.asarray(Image.fromarray((mask[y0:y1, x0:x1] * 255).astype(np.uint8)).resize((cw, ch), Image.BILINEAR)) > 127
+    return I, Mk
+
+
+def _og_render(P, C, yaw, N=32):
+    import numpy as np
+    c, s = math.cos(yaw), math.sin(yaw); x = P[:, 0] * c + P[:, 2] * s; z = -P[:, 0] * s + P[:, 2] * c; y = P[:, 1]
+    lo, hi = np.array([x.min(), y.min()]), np.array([x.max(), y.max()]); sc = (N - 1) / max(hi - lo)
+    px = ((x - lo[0]) * sc).astype(int); py = ((hi[1] - y) * sc).astype(int)
+    order = np.argsort(-z); _, first = np.unique((py * N + px)[order], return_index=True); idx = order[first]
+    img = np.zeros((N, N, 3), np.float32); m = np.zeros((N, N), bool); img[py[idx], px[idx]] = C[idx]; m[py[idx], px[idx]] = True
+    return _og_fit(img, m, N)
+
+
+def _og_sal(I, M):
+    import numpy as np
+    a = I[M]; med = np.median(a, 0); ch = I / (I.sum(2, keepdims=True) + 1); cm = med / (med.sum() + 1)
+    d = np.abs(ch - cm).sum(2) * 3 + np.abs(I - med).mean(2) / 255 * 0.5; d[~M] = 0
+    from numpy.lib.stride_tricks import sliding_window_view as sw
+    return sw(np.pad(d, 2, mode="edge"), (5, 5)).mean(axis=(2, 3))
+
+
+def _og_crop_mask(png):
+    """ImageCropToMask 결과(배경 검정)에서 물체 자리: 테두리와 이어진 검은 곳만 배경 (눈 같은 검은 부분은 물체로 남김)"""
+    import numpy as np
+    im = np.asarray(Image.open(io.BytesIO(png)).convert("RGB").resize((256, 256), Image.BILINEAR), np.float32)
+    dark = im.max(2) < 12; bg = np.zeros_like(dark); bg[0, :] = dark[0, :]; bg[-1, :] = dark[-1, :]; bg[:, 0] = dark[:, 0]; bg[:, -1] = dark[:, -1]
+    for _ in range(400):
+        g = bg.copy(); g[1:] |= bg[:-1]; g[:-1] |= bg[1:]; g[:, 1:] |= bg[:, :-1]; g[:, :-1] |= bg[:, 1:]; g &= dark
+        if (g == bg).all():
+            break
+        bg = g
+    return im, ~bg
+
+
+def orient_yaw(glb, crop_png, steps=36, N=32):
+    """사진이 본 쪽을 +Z 로 돌릴 Y축 각도(라디안)와 확신(1등과 반대쪽 1등의 점수 차)"""
+    import numpy as np
+    j, binc = _og_glb(glb); P, C = _og_points(j, binc); im, m = _og_crop_mask(crop_png)
+    I0, M0 = _og_fit(im, m, N)
+    if I0 is None:
+        raise RuntimeError("앞 사진 물체를 못 찾음")
+    S0 = _og_sal(I0, M0); res = []
+    for k in range(steps):
+        yaw = 2 * math.pi * k / steps; I1, M1 = _og_render(P, C, yaw, N)
+        if I1 is None:
+            continue
+        iou = (M0 & M1).sum() / max(1, (M0 | M1).sum()); S1 = _og_sal(I1, M1); U = M0 | M1
+        a = S0[U] - S0[U].mean(); b = S1[U] - S1[U].mean(); corr = (a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6)
+        res.append(((1 - iou) + 0.5 * (1 - corr), yaw))
+    res.sort(); best = res[0]
+    opp = min(s for s, y in res if abs(((y - best[1] + math.pi) % (2 * math.pi)) - math.pi) > math.pi / 2)
+    return best[1], opp - best[0]
+
+
+def rotate_glb(b, yaw):
+    """GLB 뿌리에 Y축 회전 노드를 씌움 (바이너리 덩어리는 그대로)"""
+    jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); rest = b[20 + jl:]
+    sc = j["scenes"][j.get("scene", 0)]; j["nodes"].append({"name": "dobj-face-front", "rotation": [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)], "children": sc["nodes"]})
+    sc["nodes"] = [len(j["nodes"]) - 1]
+    js = json.dumps(j, separators=(",", ":")).encode(); js += b" " * (-len(js) % 4)
+    return struct.pack("<III", 0x46546C67, 2, 20 + len(js) + len(rest)) + struct.pack("<II", len(js), 0x4E4F534A) + js + rest
+
+
+def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None):
     """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)
     views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)"""
-    q = QUALITY.get(quality, QUALITY["fast"])
+    q = dict(QUALITY.get(quality, QUALITY["fast"]))
+    for k, v in (tune or {}).items():  # 시험용 손잡이 (정해진 이름 · 형식만)
+        if k in TUNE:
+            try:
+                q[k] = tuple(int(x) for x in v)[:4] if k == "steps" else TUNE[k](v)
+            except Exception:
+                pass
     wf = copy.deepcopy(WF["model"])
     wf["122"]["inputs"]["image"] = name
     wf["94"]["inputs"]["target_resolution"] = q["res"]
@@ -229,6 +386,22 @@ def build(name, quality, seed, views=(), faces=None, front=2.0):
     if os.path.exists(CU130):  # 요철(노멀맵)을 덜 뭉갠 고해상도 모양에서 굽는다: 자판 틈·이음새가 또렷해짐 (+1~4초)
         wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=q["res"], smooth_iters=2)}
         wf["224"]["inputs"]["high_poly"] = wf["233"]["inputs"]["high_poly"] = ["500", 0]
+    if "padding" in q:
+        wf["196"]["inputs"]["padding"] = max(0, min(16, q["padding"]))
+    if q.get("segmenter") in ("pec", "adaptive"):
+        wf["196"]["inputs"]["segmenter"] = q["segmenter"]
+    if "smooth" in q:
+        wf["241"]["inputs"]["smooth_iters"] = max(0, min(20, q["smooth"]))
+    if q.get("ao") is False:  # 그늘 맵 빼기 (굽는 시간도 줄어듦)
+        wf["210"]["inputs"].pop("occlusion", None); wf.pop("233", None)
+    elif "ao_samples" in q or "ao_bias" in q:
+        wf["233"]["inputs"]["samples"] = max(4, min(256, q.get("ao_samples", 16))); wf["233"]["inputs"]["bias"] = max(0.0001, min(0.2, q.get("ao_bias", 0.01)))
+    if q.get("metal") is False:
+        wf["210"]["inputs"].pop("metallic", None)
+    if q.get("normal") is False:
+        wf["210"]["inputs"].pop("normal_map", None); wf.pop("224", None)
+    if extra is not None:  # 앞면 맞추기용: 배경 지운 앞 사진
+        wf["700"] = {"class_type": "SaveImage", "inputs": {"images": ["312", 0], "filename_prefix": "dobj/crop"}}
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
         wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
     wf["322"]["inputs"]["filename_prefix"] = f"dobj/{name[:-4]}"
@@ -236,7 +409,9 @@ def build(name, quality, seed, views=(), faces=None, front=2.0):
         if kind == "stage":
             yield kind, v, p
         else:
-            yield "glb", glb_jpeg(view(v["322"]["3d"][0])), p
+            if extra is not None and v.get("700", {}).get("images"):
+                extra["crop"] = view(v["700"]["images"][0])
+            yield "glb", glb_jpeg(view(v["322"]["3d"][0]), q.get("jpeg", 88)), p
 
 
 def model(inp):
@@ -248,17 +423,27 @@ def model(inp):
         views.append(f"{name[:-4]}_v{i}.png")
         Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}")
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
-    for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), float(inp.get("front", 2.0))):
+    tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else None
+    want = bool(inp.get("orient")) or inp.get("quality") == "pro"; extra = {} if want else None
+    for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), float(inp.get("front", 2.0)), tune, extra):
         if kind == "stage":
             yield {"type": "stage", "name": v, "p": p}
         else:
             glb, slow = v, p
+    orient = None
+    if want and extra.get("crop"):
+        yield {"type": "stage", "name": "앞면 맞추는 중"}
+        try:
+            t2 = time.time(); yaw, conf = orient_yaw(glb, extra["crop"]); glb = rotate_glb(glb, yaw)
+            orient = {"yaw": round(math.degrees(yaw)) % 360, "conf": round(float(conf), 3), "secs": round(time.time() - t2, 2)}
+        except Exception as e:
+            orient = {"error": str(e)[:200]}
     packed = False
     if inp.get("pack") == "meshopt":  # 새 앱만 요청함 (옛 앱은 풀기 도구가 없어 원본을 받음)
         glb, packed = meshopt(glb)
     n = (len(base64.b64encode(glb)) + 949_999) // 950_000
     yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n, "pack": "meshopt" if packed else "",
-           "slow": slow, "cu130": os.path.exists(CU130), **HOST}
+           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", **HOST}
     yield from parts("glb", glb)
 
 
