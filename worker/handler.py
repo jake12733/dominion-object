@@ -544,10 +544,12 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
             wf["706"] = {"class_type": "ThresholdMask", "inputs": {"mask": mask, "value": min(0.99, q["hard"])}}; wf["312"]["inputs"]["masks"] = ["706", 0]
         pic, cams = ["312", 0], ""
         if views:  # 배경 지운 사진들로 카메라 위치를 찾아, 앞 사진 기준으로 줄 세움
-            vi = {"da3_model": ["57", 0], "image1": ["122", 0], "mask1": mask}; wf["57"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3_MV), "weight_dtype": "fp32"}}
+            vi = {"da3_model": ["57", 0], "image1": ["122", 0], "mask1": mask, "fov1": fov}; wf["57"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3_MV), "weight_dtype": "fp32"}}
             for i, v in enumerate(views[:3]):
                 wf[f"6{i}0"] = {"class_type": "LoadImage", "inputs": {"image": v}}; wf[f"6{i}1"] = {"class_type": "RemoveBackground", "inputs": dict(wf["192"]["inputs"], image=[f"6{i}0", 0])}
-                vi.update({f"image{i + 2}": [f"6{i}0", 0], f"mask{i + 2}": [f"6{i}1", 0]})
+                if isinstance(fov, list):
+                    wf[f"6{i}2"] = {"class_type": "DobjFov", "inputs": dict(wf["242"]["inputs"], image=[f"6{i}0", 0], mask=[f"6{i}1", 0])}
+                vi.update({f"image{i + 2}": [f"6{i}0", 0], f"mask{i + 2}": [f"6{i}1", 0], f"fov{i + 2}": [f"6{i}2", 0] if isinstance(fov, list) else fov})
             wf["709"] = {"class_type": "DobjViews", "inputs": vi}; pic, cams = ["709", 0], ["709", 1]
             wf["710"] = {"class_type": "PreviewAny", "inputs": {"source": ["709", 2]}}
         wf["707"] = {"class_type": "ImageBlur", "inputs": {"image": pic, "blur_radius": min(31, math.ceil(q["blur"] * 2)), "sigma": q["blur"]}} if q["blur"] else None
