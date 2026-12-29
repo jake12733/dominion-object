@@ -1,0 +1,856 @@
+{
+ "version": 1,
+ "license_note": "모든 자산 CC0 1.0 (Poly Haven), 상업 사용 가능",
+ "textures": {
+  "grass": {
+   "id": "leafy_grass",
+   "tile": 3,
+   "diff": "assets/textures/leafy_grass/diff_2k.jpg",
+   "nor": "assets/textures/leafy_grass/nor_2k.jpg",
+   "rough": "assets/textures/leafy_grass/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/leafy_grass"
+  },
+  "forest": {
+   "id": "forrest_ground_01",
+   "tile": 3,
+   "diff": "assets/textures/forrest_ground_01/diff_2k.jpg",
+   "nor": "assets/textures/forrest_ground_01/nor_2k.jpg",
+   "rough": "assets/textures/forrest_ground_01/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/forrest_ground_01"
+  },
+  "rock": {
+   "id": "aerial_rocks_02",
+   "tile": 9,
+   "diff": "assets/textures/aerial_rocks_02/diff_2k.jpg",
+   "nor": "assets/textures/aerial_rocks_02/nor_2k.jpg",
+   "rough": "assets/textures/aerial_rocks_02/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/aerial_rocks_02"
+  },
+  "sand": {
+   "id": "aerial_beach_01",
+   "tile": 6,
+   "diff": "assets/textures/aerial_beach_01/diff_2k.jpg",
+   "nor": "assets/textures/aerial_beach_01/nor_2k.jpg",
+   "rough": "assets/textures/aerial_beach_01/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/aerial_beach_01"
+  },
+  "snow": {
+   "id": "snow_02",
+   "tile": 4,
+   "diff": "assets/textures/snow_02/diff_2k.jpg",
+   "nor": "assets/textures/snow_02/nor_2k.jpg",
+   "rough": "assets/textures/snow_02/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/snow_02"
+  },
+  "cliff": {
+   "id": "cliff_side",
+   "tile": 8,
+   "diff": "assets/textures/cliff_side/diff_2k.jpg",
+   "nor": "assets/textures/cliff_side/nor_2k.jpg",
+   "rough": "assets/textures/cliff_side/rough_1k.jpg",
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/cliff_side"
+  }
+ },
+ "hdris": {
+  "day": {
+   "id": "kloofendal_48d_partly_cloudy_puresky",
+   "file": "assets/hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr",
+   "sun": {
+    "azimuth": 34.28,
+    "elevation": 47.99,
+    "color": [
+     0.993,
+     1.0,
+     0.908
+    ],
+    "peak": 280864.8
+   },
+   "horizon": [
+    0.4408,
+    0.474,
+    0.5756
+   ],
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky"
+  },
+  "sunset": {
+   "id": "belfast_sunset_puresky",
+   "file": "assets/hdri/belfast_sunset_puresky_2k.hdr",
+   "sun": {
+    "azimuth": 37.79,
+    "elevation": 1.93,
+    "color": [
+     1.0,
+     0.555,
+     0.194
+    ],
+    "peak": 35.6
+   },
+   "horizon": [
+    4.3563,
+    2.6572,
+    1.5099
+   ],
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/belfast_sunset_puresky"
+  },
+  "overcast": {
+   "id": "overcast_soil_puresky",
+   "file": "assets/hdri/overcast_soil_puresky_2k.hdr",
+   "sun": {
+    "azimuth": -11.78,
+    "elevation": 34.63,
+    "color": [
+     1.0,
+     0.92,
+     0.82
+    ],
+    "peak": 7.8
+   },
+   "horizon": [
+    0.8034,
+    0.7447,
+    0.6866
+   ],
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/overcast_soil_puresky"
+  },
+  "clear": {
+   "id": "kloofendal_43d_clear_puresky",
+   "file": "assets/hdri/kloofendal_43d_clear_puresky_2k.hdr",
+   "sun": {
+    "azimuth": 36.04,
+    "elevation": 43.07,
+    "color": [
+     1.0,
+     0.943,
+     0.865
+    ],
+    "peak": 419409.5
+   },
+   "horizon": [
+    0.6355,
+    0.7003,
+    0.7946
+   ],
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/kloofendal_43d_clear_puresky"
+  },
+  "night": {
+   "id": "qwantani_night_puresky",
+   "file": "assets/hdri/qwantani_night_puresky_2k.hdr",
+   "sun": {
+    "azimuth": 101.78,
+    "elevation": 84.2,
+    "color": [
+     1.0,
+     0.598,
+     0.199
+    ],
+    "peak": 248.7
+   },
+   "horizon": [
+    1.6216,
+    2.1097,
+    2.1127
+   ],
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/qwantani_night_puresky"
+  },
+  "studio": {
+   "id": "photo_studio_01",
+   "file": "assets/hdri/photo_studio_01_2k.hdr",
+   "sun": {
+    "azimuth": -4.75,
+    "elevation": 57.83,
+    "color": [
+     0.886,
+     0.939,
+     1.0
+    ],
+    "peak": 889.2
+   },
+   "horizon": [
+    0.681,
+    0.7087,
+    0.717
+   ],
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/photo_studio_01"
+  }
+ },
+ "models": {
+  "tree": {
+   "kind": "tree",
+   "file": "assets/models/tree.glb",
+   "variants": [
+    {
+     "name": "tree_small_02_LOD0",
+     "size": [
+      2.92,
+      4.56,
+      4.29
+     ],
+     "tris": 323052,
+     "billboard": {
+      "file": "assets/billboards/tree_0.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 4.378,
+      "height": 8.757
+     }
+    }
+   ],
+   "bytes": 5205260,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/tree_small_02"
+  },
+  "pine": {
+   "kind": "tree",
+   "file": "assets/models/pine.glb",
+   "variants": [
+    {
+     "name": "fir_tree_01_a_LOD0",
+     "size": [
+      6.53,
+      18.93,
+      6.43
+     ],
+     "tris": 475663,
+     "billboard": {
+      "file": "assets/billboards/pine_0.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 9.652,
+      "height": 19.304
+     }
+    },
+    {
+     "name": "fir_tree_01_b_LOD0",
+     "size": [
+      5.61,
+      14.06,
+      6.06
+     ],
+     "tris": 344093,
+     "billboard": {
+      "file": "assets/billboards/pine_1.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 7.168,
+      "height": 14.336
+     }
+    },
+    {
+     "name": "fir_tree_01_c_LOD0",
+     "size": [
+      6.31,
+      14.52,
+      5.97
+     ],
+     "tris": 335660,
+     "billboard": {
+      "file": "assets/billboards/pine_2.webp",
+      "frames": 3,
+      "views": [
+       0,
+       60,
+       120
+      ],
+      "width": 7.405,
+      "height": 14.811
+     }
+    }
+   ],
+   "bytes": 21071824,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/fir_tree_01"
+  },
+  "grass": {
+   "kind": "grass",
+   "file": "assets/models/grass.glb",
+   "variants": [
+    {
+     "name": "grass_medium_01_small_a_LOD0",
+     "size": [
+      0.18,
+      0.14,
+      0.16
+     ],
+     "tris": 833
+    },
+    {
+     "name": "grass_medium_01_large_b_LOD0",
+     "size": [
+      0.28,
+      0.17,
+      0.28
+     ],
+     "tris": 4626
+    },
+    {
+     "name": "grass_medium_01_mid_b_LOD0",
+     "size": [
+      0.19,
+      0.18,
+      0.2
+     ],
+     "tris": 1257
+    },
+    {
+     "name": "grass_medium_01_tall_b_LOD0",
+     "size": [
+      0.15,
+      0.29,
+      0.13
+     ],
+     "tris": 310
+    },
+    {
+     "name": "grass_medium_01_tall_a_LOD0",
+     "size": [
+      0.16,
+      0.32,
+      0.16
+     ],
+     "tris": 290
+    },
+    {
+     "name": "grass_medium_01_tall_c_LOD0",
+     "size": [
+      0.15,
+      0.24,
+      0.13
+     ],
+     "tris": 340
+    },
+    {
+     "name": "grass_medium_01_small_b_LOD0",
+     "size": [
+      0.17,
+      0.1,
+      0.19
+     ],
+     "tris": 653
+    },
+    {
+     "name": "grass_medium_01_mid_c_LOD0",
+     "size": [
+      0.19,
+      0.14,
+      0.2
+     ],
+     "tris": 1466
+    },
+    {
+     "name": "grass_medium_01_mid_a_LOD0",
+     "size": [
+      0.22,
+      0.22,
+      0.22
+     ],
+     "tris": 2287
+    },
+    {
+     "name": "grass_medium_01_large_a_LOD0",
+     "size": [
+      0.32,
+      0.15,
+      0.33
+     ],
+     "tris": 6422
+    },
+    {
+     "name": "grass_medium_01_large_c_LOD0",
+     "size": [
+      0.28,
+      0.14,
+      0.26
+     ],
+     "tris": 5945
+    },
+    {
+     "name": "grass_medium_01_tiny_c_LOD0",
+     "size": [
+      0.02,
+      0.08,
+      0.03
+     ],
+     "tris": 40
+    },
+    {
+     "name": "grass_medium_01_tiny_a_LOD0",
+     "size": [
+      0.07,
+      0.11,
+      0.07
+     ],
+     "tris": 79
+    },
+    {
+     "name": "grass_medium_01_tiny_b_LOD0",
+     "size": [
+      0.02,
+      0.06,
+      0.03
+     ],
+     "tris": 28
+    },
+    {
+     "name": "grass_medium_01_tiny_d_LOD0",
+     "size": [
+      0.04,
+      0.05,
+      0.09
+     ],
+     "tris": 32
+    },
+    {
+     "name": "grass_medium_01_tiny_e_LOD0",
+     "size": [
+      0.09,
+      0.05,
+      0.07
+     ],
+     "tris": 62
+    },
+    {
+     "name": "grass_medium_01_tiny_f_LOD0",
+     "size": [
+      0.06,
+      0.05,
+      0.07
+     ],
+     "tris": 60
+    }
+   ],
+   "bytes": 879428,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/grass_medium_01"
+  },
+  "fern": {
+   "kind": "fern",
+   "file": "assets/models/fern.glb",
+   "variants": [
+    {
+     "name": "fern_02_b",
+     "size": [
+      0.99,
+      0.43,
+      0.89
+     ],
+     "tris": 2384
+    },
+    {
+     "name": "fern_02_c",
+     "size": [
+      0.87,
+      0.35,
+      0.77
+     ],
+     "tris": 2248
+    },
+    {
+     "name": "fern_02_a",
+     "size": [
+      0.55,
+      0.29,
+      0.61
+     ],
+     "tris": 784
+    },
+    {
+     "name": "fern_02_d",
+     "size": [
+      0.57,
+      0.21,
+      0.59
+     ],
+     "tris": 816
+    }
+   ],
+   "bytes": 218800,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/fern_02"
+  },
+  "shrub_a": {
+   "kind": "shrub",
+   "file": "assets/models/shrub_a.glb",
+   "variants": [
+    {
+     "name": "shrub_03_a",
+     "size": [
+      0.2,
+      0.4,
+      0.15
+     ],
+     "tris": 2385
+    },
+    {
+     "name": "shrub_03_b",
+     "size": [
+      0.18,
+      0.35,
+      0.12
+     ],
+     "tris": 2134
+    },
+    {
+     "name": "shrub_03_c",
+     "size": [
+      0.1,
+      0.3,
+      0.11
+     ],
+     "tris": 1790
+    },
+    {
+     "name": "shrub_03_d",
+     "size": [
+      0.11,
+      0.26,
+      0.09
+     ],
+     "tris": 1978
+    }
+   ],
+   "bytes": 303948,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/shrub_03"
+  },
+  "shrub_b": {
+   "kind": "shrub",
+   "file": "assets/models/shrub_b.glb",
+   "variants": [
+    {
+     "name": "shrub_04",
+     "size": [
+      0.58,
+      0.22,
+      0.15
+     ],
+     "tris": 16389
+    }
+   ],
+   "bytes": 346620,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/shrub_04"
+  },
+  "rocks": {
+   "kind": "rock",
+   "file": "assets/models/rocks.glb",
+   "variants": [
+    {
+     "name": "rock_moss_set_01_rock01",
+     "size": [
+      2.24,
+      1.47,
+      3.36
+     ],
+     "tris": 3334
+    },
+    {
+     "name": "rock_moss_set_01_rock02",
+     "size": [
+      2.66,
+      1.26,
+      3.26
+     ],
+     "tris": 3290
+    },
+    {
+     "name": "rock_moss_set_01_rock03",
+     "size": [
+      2.11,
+      1.1,
+      2.08
+     ],
+     "tris": 2318
+    },
+    {
+     "name": "rock_moss_set_01_rock04",
+     "size": [
+      2.13,
+      1.76,
+      1.96
+     ],
+     "tris": 3286
+    },
+    {
+     "name": "rock_moss_set_01_rock05",
+     "size": [
+      1.82,
+      1.2,
+      3
+     ],
+     "tris": 4964
+    },
+    {
+     "name": "rock_moss_set_01_rock06",
+     "size": [
+      2.13,
+      1.26,
+      2.75
+     ],
+     "tris": 2698
+    }
+   ],
+   "bytes": 496472,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/rock_moss_set_01"
+  },
+  "boulder": {
+   "kind": "rock",
+   "file": "assets/models/boulder.glb",
+   "variants": [
+    {
+     "name": "boulder",
+     "size": [
+      1.27,
+      1,
+      1.83
+     ],
+     "tris": 54516
+    }
+   ],
+   "bytes": 1548832,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/boulder_01"
+  },
+  "cliff_a": {
+   "kind": "cliffrock",
+   "file": "assets/models/cliff_a.glb",
+   "variants": [
+    {
+     "name": "cliff_a",
+     "size": [
+      4.95,
+      3.56,
+      3.83
+     ],
+     "tris": 12101
+    }
+   ],
+   "bytes": 671188,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/rock_face_01"
+  },
+  "cliff_b": {
+   "kind": "cliffrock",
+   "file": "assets/models/cliff_b.glb",
+   "variants": [
+    {
+     "name": "cliff_b",
+     "size": [
+      2.71,
+      2.47,
+      2.13
+     ],
+     "tris": 14781
+    }
+   ],
+   "bytes": 785928,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/rock_face_02"
+  },
+  "stump": {
+   "kind": "prop",
+   "file": "assets/models/stump.glb",
+   "variants": [
+    {
+     "name": "stump",
+     "size": [
+      1.43,
+      0.57,
+      1.59
+     ],
+     "tris": 12312
+    }
+   ],
+   "bytes": 839212,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/tree_stump_01"
+  },
+  "log": {
+   "kind": "prop",
+   "file": "assets/models/log.glb",
+   "variants": [
+    {
+     "name": "log",
+     "size": [
+      4.05,
+      1.05,
+      1.05
+     ],
+     "tris": 16620
+    }
+   ],
+   "bytes": 858376,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/dead_tree_trunk_02"
+  },
+  "firepit": {
+   "kind": "prop",
+   "file": "assets/models/firepit.glb",
+   "variants": [
+    {
+     "name": "firepit",
+     "size": [
+      1.45,
+      0.39,
+      1.43
+     ],
+     "tris": 3887
+    }
+   ],
+   "bytes": 543008,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/stone_fire_pit"
+  },
+  "table": {
+   "kind": "prop",
+   "file": "assets/models/table.glb",
+   "variants": [
+    {
+     "name": "table",
+     "size": [
+      0.74,
+      0.86,
+      1.72
+     ],
+     "tris": 9828
+    }
+   ],
+   "bytes": 476624,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/outdoor_table_chair_set_01"
+  },
+  "lantern": {
+   "kind": "prop",
+   "file": "assets/models/lantern.glb",
+   "variants": [
+    {
+     "name": "lantern",
+     "size": [
+      0.12,
+      0.29,
+      0.1
+     ],
+     "tris": 12471
+    }
+   ],
+   "bytes": 440188,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/Lantern_01"
+  },
+  "ship": {
+   "kind": "ship",
+   "file": "assets/models/ship.glb",
+   "variants": [
+    {
+     "name": "ship",
+     "size": [
+      9.53,
+      32.58,
+      39.79
+     ],
+     "tris": 100986
+    }
+   ],
+   "bytes": 4178780,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/ship_pinnace"
+  },
+  "barrels": {
+   "kind": "prop",
+   "file": "assets/models/barrels.glb",
+   "variants": [
+    {
+     "name": "barrels",
+     "size": [
+      4.44,
+      0.96,
+      3.34
+     ],
+     "tris": 20720
+    }
+   ],
+   "bytes": 1229620,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wooden_barrels_01"
+  },
+  "crate": {
+   "kind": "prop",
+   "file": "assets/models/crate.glb",
+   "variants": [
+    {
+     "name": "crate",
+     "size": [
+      0.83,
+      0.35,
+      0.41
+     ],
+     "tris": 6576
+    }
+   ],
+   "bytes": 373504,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/wooden_crate_01"
+  },
+  "castle": {
+   "kind": "building",
+   "file": "assets/models/castle.glb",
+   "variants": [
+    {
+     "name": "castle",
+     "size": [
+      59.53,
+      13.5,
+      59.53
+     ],
+     "tris": 46196
+    }
+   ],
+   "bytes": 2082904,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/modular_fort_01"
+  },
+  "lighthouse": {
+   "kind": "building",
+   "file": "assets/models/lighthouse.glb",
+   "variants": [
+    {
+     "name": "lighthouse",
+     "size": [
+      15.84,
+      45.7,
+      15.84
+     ],
+     "tris": 48218
+    }
+   ],
+   "bytes": 2272040,
+   "license": "CC0",
+   "source": "https://polyhaven.com/a/modular_fort_01"
+  }
+ },
+ "water_normal": "assets/textures/water_normal.jpg"
+}

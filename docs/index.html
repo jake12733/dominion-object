@@ -76,7 +76,7 @@ textarea { min-height:84px; resize:vertical; line-height:1.6; }
 .row > .grow { flex:1; }
 .hint { color:var(--ink-2); font-size:13px; }
 a { color:var(--gold-hi); }
-#prog { margin:14px 0; display:none; } #prog.on { display:block; }
+#prog, #sprog { margin:14px 0; display:none; } #prog.on, #sprog.on { display:block; }
 #stage { color:var(--gold-hi); }
 .bar { height:6px; margin-top:8px; border-radius:3px; overflow:hidden; background:rgba(0,0,0,.5); box-shadow:inset 0 0 0 1px rgba(212,175,90,.2); }
 .bar i { display:block; height:100%; width:0; background:var(--metal-gold); background-size:240% 100%; animation:shine 3s linear infinite; transition:width .4s; }
@@ -96,7 +96,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
 .lib div:hover { border-color:rgba(245,226,168,.6); box-shadow:0 0 18px rgba(212,175,90,.2); }
 .lib img { width:100%; aspect-ratio:1; object-fit:cover; display:block; }
 .lib p { margin:7px 9px 9px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-#err { color:var(--stop); white-space:pre-wrap; }
+#err, #serr { color:var(--stop); white-space:pre-wrap; }
 #qr img { width:220px; background:#fff; padding:10px; border-radius:12px; }
 .hide { display:none !important; }
 @media (max-width:560px) { header { gap:8px; padding:10px 12px 9px; } .brand { gap:9px; } .brand .em { width:34px; height:34px; } .word { font-size:16px; letter-spacing:.22em; } .sub { font-size:9.5px; letter-spacing:.34em; margin-top:5px; } .sub i { display:none; }
@@ -123,7 +123,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <span class="chip"><i id="dot"></i><span id="state">연결 전</span></span>
   <button id="install" class="hide">앱 설치</button>
 </header>
-<nav><button data-t="make" class="on">만들기</button><button data-t="lib">보관함</button><button data-t="set">설정</button></nav>
+<nav><button data-t="make" class="on">만들기</button><button data-t="scene">배경</button><button data-t="lib">보관함</button><button data-t="set">설정</button></nav>
 <main>
 <section id="make" class="on">
   <p class="eyebrow">FORGE<i>글이나 사진으로 3D 만들기</i></p>
@@ -139,7 +139,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <div id="cands" class="hide">
     <div id="en"></div>
     <div class="grid" id="grid"></div>
-    <div class="row seg" id="qual"><button data-q="fast" class="on">빠르게 (1~2분)</button><button data-q="high">고품질 (2~3분)</button></div>
+    <div class="row seg" id="qual"><button data-q="fast" class="on">빠르게 (약 30~60초)</button><button data-q="high">고품질 (약 1~1.5분)</button></div>
     <div class="row"><button class="main" id="to3d" disabled>이 그림으로 3D 만들기</button><button id="again">다른 그림 4장</button></div>
   </div>
   <div id="view" class="hide">
@@ -148,6 +148,15 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
     <div class="row"><span class="hint">높이(m)</span><input id="h" type="number" min="0" step="0.05" placeholder="그대로" style="width:110px">
       <button data-x="glb">GLB</button><button data-x="usdz">USDZ (아이폰)</button><button data-x="obj">OBJ (모양만)</button><button data-x="stl">STL (3D 프린트)</button></div>
   </div>
+</section>
+<section id="scene">
+  <p class="eyebrow">WORLD<i>글로 배경 만들기</i></p>
+  <textarea id="sprompt" placeholder="어떤 배경을 만들까요? 예: 해질녘 바닷가 절벽 위 등대 마을, 눈 덮인 산속 성, 숲속 호숫가 캠핑장"></textarea>
+  <div class="row seg" id="squal"><button data-q="fast" class="on">빠르게 (새 물체 1개)</button><button data-q="high">정교하게 (새 물체 4개)</button></div>
+  <div class="row"><button class="main" id="sgo">배경 만들기</button><button id="sadd" disabled>지금 물체 넣기</button><span class="hint" id="shint">만든 배경은 돌려 보고 옮기고 사진처럼 렌더할 수 있습니다</span></div>
+  <div id="sprog"><span id="sstage">준비 중</span> <span id="ssecs" class="hint"></span><div class="bar"><i id="sbarI"></i></div></div>
+  <div id="serr"></div>
+  <div id="sview" class="hide"><iframe id="sframe" title="배경 보기" allow="fullscreen; xr-spatial-tracking" style="width:100%;height:min(78vh,640px);border:0;border-radius:16px;background:#000"></iframe></div>
 </section>
 <section id="lib"><p class="eyebrow">ARCHIVE<i>보관함</i></p><div class="lib" id="libList"></div><p class="hint" id="libEmpty">아직 만든 모델이 없습니다.</p></section>
 <section id="set">
@@ -158,7 +167,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <div class="row"><button class="main" id="save">저장</button><button id="test">연결 시험</button><button id="pair">폰 연결 QR</button></div>
   <div id="setMsg" class="hint"></div>
   <div id="qr" class="row"></div>
-  <p class="hint">처음 만들 때는 서버가 깨어나느라 1~2분 더 걸립니다. 쉬는 서버는 몇 분 뒤 저절로 꺼져서 돈이 들지 않습니다.</p>
+  <p class="hint">처음 만들 때는 서버가 깨어나느라 30초~1분 더 걸립니다. 쉬는 서버는 몇 분 뒤 저절로 꺼져서 돈이 들지 않습니다.</p>
   <p class="hint">앱 받기: <a href="https://github.com/jake12733/dominion-object/releases/latest/download/dominion-object.apk">안드로이드 APK</a> · PC는 크롬·엣지에서 위 [앱 설치] · 아이폰은 사파리 공유 → 홈 화면에 추가</p>
 </section>
 </main>
@@ -179,13 +188,13 @@ async function rp(p, body) {
   return r.json();
 }
 // 작업을 넣고 /stream 으로 조각을 받아 하나씩 넘긴다
-async function* job(input) {
+async function* job(input, wait = setStage) {
   const { id } = await rp('/run', { input }); abort = { id, stop: false };
   const t0 = Date.now();
   for (;;) {
     if (abort.stop) { rp('/cancel/' + id, {}).catch(() => {}); throw new Error('취소했습니다'); }
     const s = await rp('/stream/' + id);
-    if (s.status === 'IN_QUEUE') setStage(Date.now() - t0 > 8000 ? '서버 깨우는 중 (처음 한 번 1~2분)' : '차례 기다리는 중');
+    if (s.status === 'IN_QUEUE') wait(Date.now() - t0 > 8000 ? '서버 깨우는 중 (처음 한 번 30초~1분)' : '차례 기다리는 중');
     for (const it of s.stream || []) { const o = it.output; if (o?.type === 'error') throw new Error(o.message); yield o; }
     if (['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(s.status)) { if (s.status !== 'COMPLETED') throw new Error('작업이 멈췄습니다: ' + s.status); return; }
     if (!(s.stream || []).length) await sleep(1200);
@@ -231,7 +240,7 @@ $('#photo').onchange = async (ev) => {
 $('#to3d').onclick = async () => {
   if (!pick) return; busy(true); const chunks = []; let info = null;
   try {
-    for await (const o of job({ mode: 'model', image: pick.split(',')[1], quality })) {
+    for await (const o of job({ mode: 'model', image: pick.split(',')[1], quality, pack: 'meshopt' })) {
       if (o.type === 'stage') setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), null);
       if (o.type === 'info') { info = o; setStage('받는 중', .9); }
       if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * (o.i + 1) / o.n); }
@@ -244,7 +253,8 @@ $('#to3d').onclick = async () => {
 };
 
 function open(rec) {
-  cur = rec; if ($('#mv').src) URL.revokeObjectURL($('#mv').src);
+  if (rec.files) return openScene(rec);
+  cur = rec; $('#sadd').disabled = false; if ($('#mv').src) URL.revokeObjectURL($('#mv').src);
   $('#mv').src = URL.createObjectURL(rec.glb); $('#view').classList.remove('hide'); $('#title').textContent = rec.title;
   $('#meta').textContent = (rec.glb.size / 1048576).toFixed(1) + 'MB' + (rec.secs ? ' · ' + Math.round(rec.secs) + '초' : '');
   tab('make'); $('#view').scrollIntoView({ behavior: 'smooth' });
@@ -256,7 +266,8 @@ async function exportAs(fmt) {
   if (!cur) return;
   const v = '0.170.0', T = await import(`https://esm.sh/three@${v}`);
   const { GLTFLoader } = await import(`https://esm.sh/three@${v}/examples/jsm/loaders/GLTFLoader.js`);
-  const g = await new GLTFLoader().parseAsync(await cur.glb.arrayBuffer(), '');
+  const { MeshoptDecoder } = await import(`https://esm.sh/three@${v}/examples/jsm/libs/meshopt_decoder.module.js`);
+  const g = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await cur.glb.arrayBuffer(), '');
   const root = new T.Group(); root.add(g.scene);
   let box = new T.Box3().setFromObject(root); const h = parseFloat($('#h').value);
   if (h > 0) root.scale.setScalar(h / (box.max.y - box.min.y));
@@ -270,6 +281,47 @@ async function exportAs(fmt) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = cur.title.replace(/[\\/:*?"<>|]/g, '_') + '.' + fmt; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+
+// 배경: 글 -> 서버(장면 설계·지형·새 물체) -> 파일들 -> scene.html(도미니언 엔진)에 넘겨 보여 줌
+let squality = 'fast', scur = null, stick = null;
+document.querySelectorAll('#squal button').forEach((b) => b.onclick = () => { squality = b.dataset.q; document.querySelectorAll('#squal button').forEach((x) => x.classList.toggle('on', x === b)); });
+$('#sprompt').addEventListener('input', warm, { once: true });
+function sbusy(on) { $('#sprog').classList.toggle('on', on); $('#sgo').disabled = on; $('#serr').textContent = ''; clearInterval(stick); if (on) { const t0 = Date.now(); sbar(0); stick = setInterval(() => $('#ssecs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
+function sbar(p) { $('#sbarI').style.width = Math.round(p * 100) + '%'; }
+$('#sgo').onclick = async () => {
+  const text = $('#sprompt').value.trim(); if (!text) return $('#sprompt').focus();
+  sbusy(true); const parts = {}; let info = null, spec = null;
+  try {
+    for await (const o of job({ mode: 'scene', prompt: text, quality: squality }, (s) => $('#sstage').textContent = s)) {
+      if (o.type === 'stage') { $('#sstage').textContent = o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''); sbar(Math.min(.85, ($('#sbarI').style.width.replace('%', '') / 100 || 0) + .04)); }
+      if (o.type === 'spec') spec = o.spec;
+      if (o.type === 'warn') $('#serr').textContent = '일부 물체를 못 만들었습니다: ' + o.message;
+      if (o.type === 'info') { info = o; $('#sstage').textContent = '받는 중'; sbar(.9); }
+      if (o.type === 'file') { (parts[o.name] ||= [])[o.i] = o.data; }
+    }
+    if (!info) throw new Error('배경을 다 받지 못했습니다. 다시 시도해 주세요');
+    const files = new Map();
+    for (const name of info.files) { const p = parts[name] || []; if (!p.length || p.some((x) => x == null)) throw new Error('파일을 다 받지 못했습니다: ' + name);
+      files.set(name, new Blob([Uint8Array.from(atob(p.join('')), (c) => c.charCodeAt(0))])); }
+    const rec = { id: Date.now(), title: spec?.title || text.slice(0, 60), files, thumb: 'icon-192.png', secs: info.secs, created: new Date().toISOString() };
+    await db('put', rec); openScene(rec);
+  } catch (e) { $('#serr').textContent = e.message || String(e); } finally { sbusy(false); }
+};
+function openScene(rec) {
+  scur = rec; tab('scene'); $('#sview').classList.remove('hide');
+  const f = $('#sframe'); const send = () => f.contentWindow.postMessage({ type: 'dobj-scene', files: rec.files }, location.origin);
+  if (f.dataset.ready) send(); else { f.dataset.pending = '1'; f.src = 'scene.html?embed=1'; }
+  $('#shint').textContent = rec.title + (rec.secs ? ' · ' + Math.round(rec.secs) + '초' : '');
+  $('#sview').scrollIntoView({ behavior: 'smooth' });
+}
+addEventListener('message', async (e) => {
+  if (e.origin !== location.origin || e.source !== $('#sframe').contentWindow) return;
+  if (e.data?.type === 'dobj-scene-ready') { const f = $('#sframe'); f.dataset.ready = '1'; if (f.dataset.pending && scur) { delete f.dataset.pending; f.contentWindow.postMessage({ type: 'dobj-scene', files: scur.files }, location.origin); } }
+  if (e.data?.type === 'dobj-scene-error') $('#serr').textContent = '배경을 보여 주지 못했습니다: ' + e.data.message;
+  if (e.data?.type === 'dobj-photo' && e.data.blob && scur) { scur.thumb = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(e.data.blob); }); db('put', scur); }
+});
+$('#sadd').onclick = () => { if (!cur || !scur) return $('#serr').textContent = !cur ? '먼저 만들기·보관함에서 물체를 열어 주세요' : '먼저 배경을 만들거나 열어 주세요';
+  $('#sframe').contentWindow.postMessage({ type: 'dobj-add-object', glb: cur.glb, name: cur.title }, location.origin); };
 
 // 보관함 (IndexedDB)
 function db(op, val) {
@@ -305,6 +357,8 @@ let deferred = null;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; $('#install').classList.remove('hide'); });
 $('#install').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('#install').classList.add('hide'); };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+// 서버가 보내는 GLB 는 모양 데이터를 meshopt 로 줄여 온다 (16MB -> 6MB). 보기 화면에 풀기 도구 위치를 알려 준다
+customElements.whenDefined('model-viewer').then(() => { customElements.get('model-viewer').meshoptDecoderLocation = 'https://cdn.jsdelivr.net/npm/meshoptimizer@0.22.0/meshopt_decoder.js'; });
 // 3D 보기가 화면에 있는 동안은 대리석 배경을 멈춰 그래픽카드를 모델에 씀 (폰 배터리)
 new IntersectionObserver(([e]) => { window.MARBLE_PAUSE = e.isIntersecting; }).observe($('#mv'));
 </script>

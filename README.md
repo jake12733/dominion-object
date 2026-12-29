@@ -1,6 +1,6 @@
 # Dominion Object
 
-글이나 사진을 넣으면 텍스처가 입혀진 3D 모델(GLB)을 만들어 주는 앱입니다. PC와 폰에 설치해서 씁니다.
+글이나 사진을 넣으면 텍스처가 입혀진 3D 모델(GLB)을 만들고, 글로 배경(지형·하늘·물·숲·건물)까지 만들어 한 화면에서 보고 고치고 사진처럼 렌더하는 앱입니다. PC와 폰에 설치해서 씁니다. 실행할 때 Blender·Unreal 은 쓰지 않습니다(도미니온 엔진).
 
 - 앱 주소: https://jake12733.github.io/dominion-object/
 - PC(크롬·엣지): 주소를 열고 주소창 오른쪽 설치 아이콘 또는 앱 안의 [앱 설치]
@@ -14,23 +14,40 @@
 3. 3D 변환(TRELLIS.2): 배경 지우기 → 형태 → 세밀화 → 색 → 면 정리(UDF 리메시) → UV → 텍스처·노멀·AO 굽기
 4. 앱에서 돌려 보기, AR, 높이(m) 맞춰 GLB·USDZ·OBJ·STL 내려받기, 보관함 저장
 
-## 속도 (실측, 2026-12-29)
+배경([배경] 탭):
 
-| 단계 | H100 서버리스 | A40 (개발 서버) |
+1. 글 → Qwen3-4B 가 장면 설계(JSON: 지형 종류, 바닥, 하늘, 안개, 숲 밀도, 물체 목록)
+2. `engine/compose.py`(numpy·PIL·scipy, 0.2~0.7초)가 지형 높이·섞임 지도·나무/풀/바위 배치를 만듦
+3. 자산 목록에 없는 물체는 위 3D 엔진(TRELLIS.2)으로 바로 만들어 넣음 (빠르게 1개, 정교하게 4개)
+4. 앱의 `docs/engine`(three.js)이 PBR 재질, HDRI 하늘빛, 그림자, AO, 블룸, 톤 매핑, 안개, 물, GPU 인스턴싱 숲으로 보여 주고, 이동·회전·크기·복제·삭제, 시간·안개 조절, 경로 추적 사진 렌더(three-gpu-pathtracer), GLB 내보내기를 함. [지금 물체 넣기]로 만든 물체를 장면에 바로 넣음
+
+## 속도 (실측, 2026-12-29 오후, H100 서버리스, 서버가 켜져 있을 때, 받기 포함)
+
+| 일 | 도미니온 | 참고: Tripo H3.5 |
 |---|---|---|
-| 그림 4장 (설명 다듬기 포함) | 15~18초 (새 워커 첫 회 28초) | 27초 |
-| 3D 빠르게 (15만 면, 2K 텍스처) | 35~55초 + 받기 약 10초 | 75초 |
-| 3D 고품질 (30만 면, 1536 해상도) | 96초 + 받기 약 20초 | 미측정 |
-| 서버 깨우기 (FlashBoot) | 30~40초, 새 기계는 이미지 받기로 1~3분 | |
+| 그림 4장 (설명 다듬기 포함) | 20~26초 | |
+| 3D 빠르게 (2K 텍스처, meshopt 로 4~5MB) | 30~37초 (새 워커 첫 회 55~60초) | 약 115초 |
+| 3D 고품질 (30만 면, 1536 리메시로 노멀·AO 굽기) | 60~75초 | 약 115초 |
+| 배경 빠르게 (새 물체 1개 포함) | 53초 (새 기계 첫 회 2~4분) | 없음 |
+| 서버 깨우기 (FlashBoot) | 25~35초, 새 기계는 최대 90초 | |
+
+빨라진 이유: torch 2.11+cu130 (드라이버 580 이상일 때 볼륨의 `cu130.tar.zst` 로 바꿔 끼움, 아니면 원래 cu128), 미리보기·UV 그림 노드 빼기, numba UV 묶기(16스레드), H100 에서 모델 GPU 상주(`--highvram`), GLB 를 gltfpack(meshopt) 로 1/3 크기로 보내기.
+
+비용 (H100 서버리스 시간당 5.89달러 기준): 3D 빠르게 1개 계산 시간 약 0.05달러, 고품질 약 0.10달러. 한 개만 만들고 쉬면 켜지기·대기 2분까지 쳐서 약 0.3달러. Tripo Pro 는 1개 약 0.46달러.
 
 ## 구조
 
 - `docs/`: 앱(PWA). GitHub Pages 로 배포. 서버 키는 기기 안(localStorage)에만 저장
+  - `docs/scene.html`, `docs/engine/*.js`: 도미니온 엔진(장면 보기·편집·사진 렌더). 앱 안에서는 `scene.html?embed=1` 로 끼워 씀. 규약은 `engine/README.md`
+  - `docs/assets/`: Poly Haven CC0 자산(지형 재질 6종, HDRI 6종, 나무·풀·바위·성·등대·배 등 20개, 89MB)
+  - `docs/scenes/`: 예시 장면 3개(`scene.html?s=scenes/coast/`)
+- `engine/`: 서버의 장면 설계 엔진 `compose.py`, 자산 목록 `library.json`, LLM 지시문 `spec_prompt.md`, 자산 다시 만들기 도구(실행에는 필요 없음)
 - 안드로이드 APK: PWABuilder(Bubblewrap, TWA)로 만든 것. 앱 연결 파일은 jake12733.github.io/.well-known/assetlinks.json
 - `worker/`: RunPod 서버리스 워커. 이미지 `runpod/worker-comfyui:5.10.0-base` + 네트워크 볼륨 `dobj-fast`(CA-MTL-1 고성능, `/runpod-volume`)
   - `start.sh`: 새 ComfyUI(0.50) 코드·패키지 풀기, 볼륨(NFS 초당 2~4GB)의 모델을 복사 없이 바로 읽되 켜지는 동안 8갈래로 미리 읽기, ComfyUI·핸들러 실행
-  - 모델은 모두 bf16 (TRELLIS.2 int8 은 A40 에서 2.5배 느리고 색이 탁해서 뺌)
-  - `handler.py`: `warm` / `images` / `model` 모드. 결과는 `/stream` 으로 1MB 이하 조각으로 보냄(10MB 한도 회피), GLB 텍스처는 JPEG 로 줄임
+  - 모델은 모두 bf16 (TRELLIS.2 int8 은 A40 에서 2.5배 느리고 색이 탁해서 뺌. fp8 은 이 판 TRELLIS 에서 오류)
+  - `custom_nodes/dobj_fix.py`: cu130 에서 Qwen 글 생성이 cuDNN 오류로 멈추는 것 피하기(SDPA 에서 cuDNN 빼기)
+  - `handler.py`: `warm` / `images` / `model` / `scene` 모드. 결과는 `/stream` 으로 1MB 이하 조각으로 보냄(10MB 한도 회피), GLB 텍스처는 JPEG 로 줄임
   - `workflows.json`: ComfyUI 공식 템플릿(TRELLIS.2, Z-Image-Turbo)을 API 형식으로 바꾼 것
 - `tools/post.py`: PC 의 Blender 로 실제 크기·바닥 원점·LOD·GLB/FBX/OBJ/STL 뽑기
 
@@ -45,5 +62,10 @@
 | BiRefNet | 배경 지우기 | 가중치 MIT. 학습 데이터(DIS5K)는 비상업 조건이라 상업 출시 전 검토 필요 |
 | ComfyUI | 실행 엔진 | GPL-3.0 (서버에서만 실행, 앱에 포함 안 함) |
 | model-viewer / three.js | 앱의 3D 보기·내보내기 | Apache-2.0 / MIT |
+| three-gpu-pathtracer, three-mesh-bvh | 배경 사진 렌더 | MIT |
+| meshoptimizer (gltfpack) | GLB 줄이기(서버) / 풀기(앱) | MIT |
+| numba, llvmlite | UV 묶기 빠르게 | BSD-2 |
+| PyTorch 2.11 cu130 | 서버 계산 | BSD-3 |
+| Poly Haven 자산 | 배경 재질·하늘·나무·건물 | CC0 1.0 |
 
 뺀 것: Hunyuan3D(한국 제외 조항), FLUX.3 klein·Qwen-Image-2.1(비상업/연구), nvdiffrast·RMBG(비상업).

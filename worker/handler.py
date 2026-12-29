@@ -1,7 +1,8 @@
-# Dominion Object 서버리스 워커 (RunPod). 글 -> 그림 후보 -> (고른 그림/사진) -> 텍스처 입힌 3D GLB
-# 입력 {"mode":"warm"} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high"}
+# Dominion Object 서버리스 워커 (RunPod). 글 -> 그림 후보 -> (고른 그림/사진) -> 텍스처 입힌 3D GLB, 그리고 글 -> 배경 장면
+# 입력 {"mode":"warm"} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
+#      | {"mode":"scene","prompt":"...","quality":"fast|high"}
 # 결과는 /stream 으로 조각조각 보낸다(한 조각 1MB 제한, /run 결과 10MB 제한 때문)
-import runpod, json, time, os, io, copy, base64, random, struct, uuid, urllib.request
+import runpod, json, time, os, io, sys, copy, base64, random, struct, uuid, shutil, subprocess, urllib.request
 import websocket
 from PIL import Image
 
@@ -9,6 +10,40 @@ C = "127.0.0.1:8188"
 V = os.environ.get("DOBJ_DIR", "/runpod-volume/dobj")
 WF = json.load(open(f"{V}/workflows.json", encoding="utf-8"))
 READY = "/tmp/dobj_ready"
+CU130 = "/tmp/dobj_cu130"  # start.sh 가 torch cu130 으로 바꿨을 때만 생김 (GPU 로 모양 정리가 빨라 고해상도 요철 굽기를 켠다)
+GLTFPACK = f"{V}/bin/gltfpack"  # zeux/meshoptimizer gltfpack 1.3 (MIT)
+ENGINE = f"{V}/engine"  # 배경 엔진: compose.py, library.json, spec_prompt.md
+
+
+def _gpu():
+    try:
+        g = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        g = ""
+    cg = ""
+    for f in ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"):
+        try:
+            cg = open(f).read().strip(); break
+        except Exception:
+            pass
+    return {"gpu": g, "cpus": len(os.sched_getaffinity(0)), "quota": os.environ.get("DOBJ_CPUS", ""), "cg": cg}
+
+
+HOST = _gpu()
+
+
+def strip_previews(wf):
+    """미리보기 노드는 입력을 그대로 넘기므로 연결을 이어 붙이고 지운다. 결과에 안 쓰는 UV 그림(RenderUVAtlas)도 지운다 (한 번에 2~3초 절약)"""
+    pass_ = {i: n["inputs"].get("images", n["inputs"].get("mask")) for i, n in wf.items() if n["class_type"] in ("PreviewImage", "MaskPreview")}
+    for n in wf.values():
+        for k, v in n["inputs"].items():
+            while isinstance(v, list) and v and v[0] in pass_:
+                v = pass_[v[0]]
+            n["inputs"][k] = v
+    return {i: n for i, n in wf.items() if i not in pass_ and n["class_type"] != "RenderUVAtlas"}
+
+
+WF["model"] = strip_previews(WF["model"])
 EXPAND = """You write prompts for an image generator. The image will be converted into a 3D model, so it must show exactly ONE complete object.
 Rules: the whole object fully visible and centered, three-quarter view from slightly above, plain light grey seamless background, soft even studio lighting, no cast shadows, no text, no people unless asked, no ground plane or scenery, sharp details, realistic materials (say which), game asset style.
 Translate the user's request (it may be Korean) into English faithfully: keep the main subject and every part the user names, and when a Korean word has several meanings pick the one that fits a physical object (e.g. 사자 is a lion). Then add concrete visual details about shape, parts, materials and colors. Write English words only. Output ONLY the final prompt, one paragraph, under 90 words.
@@ -43,7 +78,7 @@ def run(wf, limit=1200):
     cid = uuid.uuid4().hex
     ws = websocket.create_connection(f"ws://{C}/ws?clientId={cid}", timeout=limit)
     pid = json.loads(api("/prompt", {"prompt": wf, "client_id": cid}))["prompt_id"]
-    t = time.time()
+    t = time.time(); cur, tn, took = None, t, {}
     try:
         while time.time() - t < limit:
             m = ws.recv()
@@ -52,6 +87,11 @@ def run(wf, limit=1200):
             m = json.loads(m); d = m.get("data", {})
             if d.get("prompt_id") not in (None, pid):
                 continue
+            if m["type"] == "executing":  # 단계별 걸린 시간 (느린 곳 찾기용)
+                now = time.time()
+                if cur:
+                    took[cur] = round(took.get(cur, 0) + now - tn, 1)
+                cur, tn = d.get("node"), now
             if m["type"] == "executing" and d.get("node") in STAGES:
                 yield ("stage", STAGES[d["node"]], None)
             elif m["type"] == "progress" and d.get("node") in STAGES and d.get("max"):
@@ -66,7 +106,8 @@ def run(wf, limit=1200):
     if h["status"].get("status_str") == "error":
         e = next((x[1] for x in h["status"]["messages"] if x[0] == "execution_error"), {})
         raise RuntimeError(f"{e.get('node_type')}: {str(e.get('exception_message', ''))[:300]}")
-    yield ("done", h["outputs"], None)
+    slow = sorted(took.items(), key=lambda x: -x[1])[:8]
+    yield ("done", h["outputs"], [[k, wf.get(k, {}).get("class_type", ""), s] for k, s in slow])
 
 
 def view(f):
@@ -101,48 +142,154 @@ def glb_jpeg(b, q=88):
             + struct.pack("<II", len(out), 0x004E4942) + bytes(out))
 
 
-def images(inp):
-    text = str(inp.get("prompt", "")).strip()[:500]
-    if not text:
-        raise ValueError("prompt 가 비었습니다")
-    n = max(1, min(4, int(inp.get("count", 4)))); seed = int(inp.get("seed") or random.randrange(1, 2 ** 31))
+def meshopt(glb):
+    """gltfpack 으로 모양 데이터를 압축(EXT_meshopt_compression): 16.8MB -> 5.9MB, 0.2초. 실패하면 원본 그대로"""
+    if not os.path.exists(GLTFPACK):
+        return glb, False
+    a, b = f"/tmp/{uuid.uuid4().hex}.glb", f"/tmp/{uuid.uuid4().hex}.glb"
+    try:
+        open(a, "wb").write(glb)
+        subprocess.run([GLTFPACK, "-i", a, "-o", b, "-cc", "-vp", "16", "-vt", "14", "-vn", "10"], check=True, capture_output=True, timeout=60)
+        return open(b, "rb").read(), True
+    except Exception:
+        return glb, False
+    finally:
+        for f in (a, b):
+            if os.path.exists(f):
+                os.remove(f)
+
+
+def parts(kind, data, **extra):
+    """큰 파일을 950KB(base64) 조각으로 나눠 보낸다 (RunPod 한 조각 1MB 제한 안쪽)"""
+    b = base64.b64encode(data).decode(); step = 950_000; n = max(1, (len(b) + step - 1) // step)
+    for i in range(n):
+        yield {"type": kind, "i": i, "n": n, "data": b[i * step:(i + 1) * step], **extra}
+
+
+def draw(text, n, seed):
+    """글 -> 그림 n 장. (늘린 영어 글, [그림 bytes])"""
     wf = copy.deepcopy(WF["images"])
     wf["90"]["inputs"]["prompt"] = EXPAND + text
     wf["90"]["inputs"]["sampling_mode.seed"] = seed
     wf["57:3"]["inputs"]["seed"] = seed
     wf["57:13"]["inputs"]["batch_size"] = n
-    yield {"type": "stage", "name": "그림 그리는 중"}
     for kind, v, _ in run(wf, 600):
         if kind == "done":
-            yield {"type": "prompt", "text": v["91"]["text"][0], "seed": seed}
-            for i, f in enumerate(v["9"]["images"]):
-                yield {"type": "image", "i": i, "jpg": base64.b64encode(jpeg(view(f))).decode()}
+            return v["91"]["text"][0], [view(f) for f in v["9"]["images"]]
 
 
-def model(inp):
-    raw = base64.b64decode(inp["image"].split(",")[-1])
-    name = f"dobj_{uuid.uuid4().hex[:10]}.png"
-    Image.open(io.BytesIO(raw)).convert("RGB").save(f"/comfyui/input/{name}")
-    q = QUALITY.get(inp.get("quality"), QUALITY["fast"]); seed = int(inp.get("seed") or random.randrange(1, 2 ** 31))
+def images(inp):
+    text = str(inp.get("prompt", "")).strip()[:500]
+    if not text:
+        raise ValueError("prompt 가 비었습니다")
+    n = max(1, min(4, int(inp.get("count", 4)))); seed = int(inp.get("seed") or random.randrange(1, 2 ** 31))
+    yield {"type": "stage", "name": "그림 그리는 중"}
+    text2, pics = draw(text, n, seed)
+    yield {"type": "prompt", "text": text2, "seed": seed}
+    for i, raw in enumerate(pics):
+        yield {"type": "image", "i": i, "jpg": base64.b64encode(jpeg(raw)).decode()}
+
+
+def build(name, quality, seed):
+    """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)"""
+    q = QUALITY.get(quality, QUALITY["fast"])
     wf = copy.deepcopy(WF["model"])
     wf["122"]["inputs"]["image"] = name
     wf["94"]["inputs"]["target_resolution"] = q["res"]
     wf["241"]["inputs"]["resolution"] = q["remesh"]
     wf["186"]["inputs"]["target_face_count"] = q["faces"]
     wf["288"]["inputs"]["value"] = q["tex"]; wf["224"]["inputs"]["resolution"] = q["tex"]
+    if os.path.exists(CU130):  # 요철(노멀맵)을 덜 뭉갠 고해상도 모양에서 굽는다: 자판 틈·이음새가 또렷해짐 (+1~4초)
+        wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=q["res"], smooth_iters=2)}
+        wf["224"]["inputs"]["high_poly"] = wf["233"]["inputs"]["high_poly"] = ["500", 0]
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
         wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
     wf["322"]["inputs"]["filename_prefix"] = f"dobj/{name[:-4]}"
-    t = time.time()
     for kind, v, p in run(wf, 1500):
+        if kind == "stage":
+            yield kind, v, p
+        else:
+            yield "glb", glb_jpeg(view(v["322"]["3d"][0])), p
+
+
+def model(inp):
+    raw = base64.b64decode(inp["image"].split(",")[-1])
+    name = f"dobj_{uuid.uuid4().hex[:10]}.png"
+    Image.open(io.BytesIO(raw)).convert("RGB").save(f"/comfyui/input/{name}")
+    seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
+    for kind, v, p in build(name, inp.get("quality"), seed):
         if kind == "stage":
             yield {"type": "stage", "name": v, "p": p}
         else:
-            glb = glb_jpeg(view(v["322"]["3d"][0]))
-    b = base64.b64encode(glb).decode(); step = 700_000; n = (len(b) + step - 1) // step
-    yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n}
-    for i in range(n):
-        yield {"type": "glb", "i": i, "n": n, "data": b[i * step:(i + 1) * step]}
+            glb, slow = v, p
+    packed = False
+    if inp.get("pack") == "meshopt":  # 새 앱만 요청함 (옛 앱은 풀기 도구가 없어 원본을 받음)
+        glb, packed = meshopt(glb)
+    n = (len(base64.b64encode(glb)) + 949_999) // 950_000
+    yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n, "pack": "meshopt" if packed else "",
+           "slow": slow, "cu130": os.path.exists(CU130), **HOST}
+    yield from parts("glb", glb)
+
+
+def llm(prompt, seed, n=900):
+    """Qwen3-4B 로 글만 만든다 (그림 워크플로의 글 노드만 떼어 씀)"""
+    i = WF["images"]
+    wf = {"57:30": copy.deepcopy(i["57:30"]),
+          "90": {"class_type": "TextGenerate", "inputs": dict(i["90"]["inputs"], prompt=prompt, max_length=n,
+                                                         **{"sampling_mode.temperature": 0.2, "sampling_mode.seed": seed})},
+          "91": {"class_type": "PreviewAny", "inputs": {"source": ["90", 0]}}}
+    for kind, v, _ in run(wf, 300):
+        if kind == "done":
+            return v["91"]["text"][0]
+
+
+def scene(inp):
+    """글 -> 장면 설계(JSON) -> 지형·배치(compose.py) -> 목록에 없는 물체는 같은 물체 엔진으로 GLB -> 파일들을 조각으로 보냄"""
+    text = str(inp.get("prompt", "")).strip()[:500]
+    if not text:
+        raise ValueError("prompt 가 비었습니다")
+    if not os.path.exists(f"{ENGINE}/compose.py"):
+        raise RuntimeError("배경 엔진이 아직 서버에 없습니다")
+    if ENGINE not in sys.path:
+        sys.path.insert(0, ENGINE)
+    import compose
+    seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
+    yield {"type": "stage", "name": "장면 설계 중"}
+    sp = open(f"{ENGINE}/spec_prompt.md", encoding="utf-8").read().split("## 시스템 지시문", 1)[-1].strip()
+    spec = None
+    for k in range(2):  # JSON 이 깨지면 한 번 더
+        out = llm(f"{sp}\n\n입력: {text}\n출력:", seed + k)
+        try:
+            spec = json.loads(out[out.find("{"):out.rfind("}") + 1]); break
+        except Exception:
+            pass
+    if not isinstance(spec, dict):
+        raise RuntimeError("장면 설계(JSON)를 못 만들었습니다")
+    spec.setdefault("title", text[:40])
+    yield {"type": "spec", "spec": spec}
+    yield {"type": "stage", "name": "지형 만드는 중"}
+    d = f"/tmp/scene_{uuid.uuid4().hex[:8]}"; os.makedirs(f"{d}/objects")
+    makes = compose.compose(spec, d, seed).get("make", [])[:4 if inp.get("quality") == "high" else 1]  # 새 물체 하나에 30초 안팎
+    for k, it in enumerate(makes, 1):
+        label = f"물체 만드는 중 {k}/{len(makes)}"
+        yield {"type": "stage", "name": label}
+        try:
+            _, pics = draw(it["prompt"], 1, seed + k)
+            name = f"dobj_{uuid.uuid4().hex[:10]}.png"
+            Image.open(io.BytesIO(pics[0])).convert("RGB").save(f"/comfyui/input/{name}")
+            for kind, v, p in build(name, "fast", seed + k):
+                if kind == "stage":
+                    yield {"type": "stage", "name": f"{label}: {v}", "p": p}
+                else:
+                    glb = v
+            open(f"{d}/objects/{it['id']}.glb", "wb").write(meshopt(glb)[0])
+        except Exception as e:  # 물체 하나가 실패해도 장면은 보낸다 (앱은 없는 파일을 건너뜀)
+            yield {"type": "warn", "message": f"{it.get('prompt', '')}: {str(e)[:200]}"}
+    files = sorted(os.path.relpath(os.path.join(r, f), d).replace(os.sep, "/") for r, _, fs in os.walk(d) for f in fs)
+    yield {"type": "info", "secs": round(time.time() - t, 1), "files": files, **HOST}
+    for rel in files:
+        yield from parts("file", open(f"{d}/{rel}", "rb").read(), name=rel)
+    shutil.rmtree(d, ignore_errors=True)
 
 
 def handler(job):
@@ -155,11 +302,13 @@ def handler(job):
             yield {"type": "stage", "name": "서버 켜는 중 (처음 한 번, 1분 안팎)"}
         ready()
         if mode == "warm":
-            yield {"type": "ready"}
+            yield {"type": "ready", "cu130": os.path.exists(CU130), **HOST}
         elif mode == "images":
             yield from images(inp)
         elif mode == "model":
             yield from model(inp)
+        elif mode == "scene":
+            yield from scene(inp)
         else:
             raise ValueError(f"모르는 mode: {mode}")
         yield {"type": "end"}
