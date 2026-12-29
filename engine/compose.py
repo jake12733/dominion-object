@@ -263,7 +263,7 @@ def lay_village(Y, S, rng, W, want_well):
                         add(tid, c[0], c[1], rng.uniform(0, 360), rng.uniform(*TREE_SCALE.get(tid, (1, 1.5))))
             if ri == 0 and "streetlamp" in LIB["models"] and lamps < 14:     # 큰길 가로등(한 칸마다 양쪽 번갈아)
                 sd = 1 if lamps % 2 else -1; c = p + sd * nr * (hw + 0.9)
-                if block[int(round((c[1] + S / 2) / S * (n - 1))), int(round((c[0] + S / 2) / S * (n - 1)))] < 0.9 and abs(c[0]) < S * 0.45 and abs(c[1]) < S * 0.45:
+                if abs(c[0]) < S * 0.45 and abs(c[1]) < S * 0.45 and block[int(round((c[1] + S / 2) / S * (n - 1))), int(round((c[0] + S / 2) / S * (n - 1)))] < 0.9:   # 밖이면 먼저 거름(12-29 '대도시' index 560 오류)
                     add("streetlamp", c[0], c[1], math.degrees(math.atan2(-sd * nr[0], -sd * nr[1]))); lamps += 1
             k += step
     # 광장: 우물(가운데 주인공이 없을 때), 길 사이로 노점·벤치
