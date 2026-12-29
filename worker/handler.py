@@ -59,7 +59,7 @@ QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12,
            # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
            "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "band": float, "grow": int, "hard": float, "blur": float, "blur_all": bool, "lr": bool, "flat": float}
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "band": float, "grow": int, "hard": float, "blur": float, "blur_all": bool, "lr": bool, "flat": float, "unet": str, "hi": int}
 
 
 def api(path, body=None):
@@ -509,7 +509,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     if "grow" in q:  # 음수면 윤곽을 안쪽으로 깎아 배경색이 묻지 않게
         wf["312"]["inputs"]["grow_mask"] = max(-32, min(32, q["grow"]))
     if engine_of(quality, tune, views) == "pixal":  # ComfyUI 공식 Pixal3D 틀과 같은 연결: MoGe 로 화각을 재고, 그 화각으로 사진을 되쏨
-        wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
+        wf["40"]["inputs"]["unet_name"] = q["unet"] if q.get("unet") == "pixal3d_int8_convrot.safetensors" else os.path.basename(PIXAL)
         wf["55"] = {"class_type": "LoadMoGeModel", "inputs": {"model_name": "moge_2_vitl_normal_fp16.safetensors"}}
         wf["56"] = {"class_type": "MoGeInference", "inputs": {"moge_model": ["55", 0], "image": wf["299"]["inputs"]["image"], "resolution_level": 9, "fov_x_degrees": 0, "batch_size": 4, "force_projection": True, "apply_mask": True, "refine_steps": 3}}
         wf["242"] = {"class_type": "MoGeGeometryToFOV", "inputs": {"moge_geometry": ["56", 0], "axis": "horizontal", "unit": "degrees"}}
@@ -541,7 +541,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     wf["3"]["inputs"]["positive"] = wf["91"]["inputs"]["positive"] = pos
     wf["288"]["inputs"]["value"] = q["tex"]; wf["224"]["inputs"]["resolution"] = q["tex"]
     if os.path.exists(CU130):  # 요철(노멀맵)을 덜 뭉갠 고해상도 모양에서 굽는다: 자판 틈·이음새가 또렷해짐 (+1~4초)
-        wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=q["res"], smooth_iters=2)}
+        wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=max(256, min(1536, q.get("hi", q["res"]))), smooth_iters=2)}
         wf["224"]["inputs"]["high_poly"] = wf["233"]["inputs"]["high_poly"] = ["500", 0]
     if "padding" in q:
         wf["196"]["inputs"]["padding"] = max(0, min(16, q["padding"]))
