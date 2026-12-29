@@ -82,6 +82,14 @@ a { color:var(--gold-hi); }
 #stage { color:var(--gold-hi); }
 .bar { height:6px; margin-top:8px; border-radius:3px; overflow:hidden; background:rgba(0,0,0,.5); box-shadow:inset 0 0 0 1px rgba(212,175,90,.2); }
 .bar i { display:block; height:100%; width:0; background:var(--metal-gold); background-size:240% 100%; animation:shine 3s linear infinite; transition:width .4s; }
+/* 만드는 동안 홀로그램(holo.js), 다 되면 아래에서 위로 훑으며 나타남 */
+.holo { display:block; width:100%; height:min(46vh,360px); margin:4px 0 10px; border-radius:14px; background:radial-gradient(ellipse at 50% 78%,rgba(127,232,255,.10),rgba(0,0,0,0) 62%),rgba(0,0,0,.38); box-shadow:inset 0 0 0 1px rgba(127,232,255,.16),inset 0 0 40px rgba(127,232,255,.05); }
+.reveal { position:relative; --h:min(70vh,540px); } #sview.reveal { --h:min(78vh,640px); }
+.reveal > model-viewer, .reveal > iframe { animation:holoIn 1.4s cubic-bezier(.3,.7,.2,1) both; }
+.reveal::after { content:""; position:absolute; left:0; right:0; height:2px; pointer-events:none; background:linear-gradient(90deg,transparent,#7fe8ff 20%,#f5e2a8 50%,#7fe8ff 80%,transparent); box-shadow:0 0 18px 3px rgba(127,232,255,.55); animation:holoLine 1.4s cubic-bezier(.3,.7,.2,1) both; }
+@keyframes holoIn { from { clip-path:inset(100% 0 0 0); filter:brightness(1.7) saturate(.3) hue-rotate(150deg); } 70% { filter:brightness(1.2) saturate(.8) hue-rotate(30deg); } to { clip-path:inset(0); filter:none; } }
+@keyframes holoLine { from { top:var(--h); opacity:1; } 90% { opacity:1; } to { top:0; opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .reveal > model-viewer, .reveal > iframe, .reveal::after { animation:none; } }
 .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin:12px 0; }
 .grid img { width:100%; aspect-ratio:1; object-fit:cover; border-radius:12px; cursor:pointer; background:#111; border:1px solid rgba(212,175,90,.18); transition:.2s; }
 .grid img:hover { border-color:rgba(245,226,168,.5); }
@@ -135,7 +143,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
     <label class="btn">사진으로 만들기<input id="photo" type="file" accept="image/*" multiple hidden></label>
     <span class="hint">그림을 고르면 3D로 바꿉니다 · 같은 물건을 앞·뒤·옆에서 찍은 사진을 최대 4장 한꺼번에 고르면 안 보이는 쪽도 본 대로 만듭니다</span>
   </div>
-  <div id="prog"><span id="stage">준비 중</span> <span id="secs" class="hint"></span><div class="bar"><i id="barI"></i></div>
+  <div id="prog"><canvas class="holo" id="holo"></canvas><span id="stage">준비 중</span> <span id="secs" class="hint"></span><div class="bar"><i id="barI"></i></div>
     <div class="row"><button id="cancel">취소</button></div></div>
   <div id="err"></div>
   <div id="cands" class="hide">
@@ -157,7 +165,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <textarea id="sprompt" placeholder="어떤 배경을 만들까요? 예: 해질녘 바닷가 절벽 위 등대 마을, 눈 덮인 산속 성, 숲속 호숫가 캠핑장"></textarea>
   <div class="row seg" id="squal"><button data-q="fast" class="on">빠르게 (새 물체 1개)</button><button data-q="high">정교하게 (새 물체 4개)</button></div>
   <div class="row"><button class="main" id="sgo">배경 만들기</button><button id="sadd" disabled>지금 물체 넣기</button><span class="hint" id="shint">만든 배경은 돌려 보고 옮기고 사진처럼 렌더할 수 있습니다</span></div>
-  <div id="sprog"><span id="sstage">준비 중</span> <span id="ssecs" class="hint"></span><div class="bar"><i id="sbarI"></i></div></div>
+  <div id="sprog"><canvas class="holo" id="sholo"></canvas><span id="sstage">준비 중</span> <span id="ssecs" class="hint"></span><div class="bar"><i id="sbarI"></i></div></div>
   <div id="serr"></div>
   <div id="sview" class="hide"><iframe id="sframe" title="배경 보기" allow="fullscreen; xr-spatial-tracking" style="width:100%;height:min(78vh,640px);border:0;border-radius:16px;background:#000"></iframe></div>
 </section>
@@ -176,6 +184,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <p class="hint">앱 받기: <a href="https://github.com/jake12733/dominion-object/releases/latest/download/dominion-object.apk">안드로이드 APK</a> · PC는 크롬·엣지에서 위 [앱 설치] · 아이폰은 사파리 공유 → 홈 화면에 추가</p>
 </section>
 </main>
+<script src="holo.js"></script>
 <script>
 const $ = (s) => document.querySelector(s), API = 'https://api.runpod.ai/v2/';
 let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false, same = false, views = [];
@@ -209,9 +218,10 @@ async function* job(input, wait = setStage) {
   }
 }
 let tick = null;
-function busy(on) { $('#prog').classList.toggle('on', on); $('#go').disabled = on; $('#to3d').disabled = on || !pick; $('#again').disabled = on; if (on) $('#err').textContent = ''; clearInterval(tick); if (on) { const t0 = Date.now(); bar(0); tick = setInterval(() => $('#secs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
+const H = holo($('#holo')), SH = holo($('#sholo')), reveal = (s) => { const e = $(s); e.classList.remove('reveal'); void e.offsetWidth; e.classList.add('reveal'); };   // 만드는 동안 홀로그램 · 다 되면 훑으며 나타남
+function busy(on, img) { $('#prog').classList.toggle('on', on); if (on) H.start({ img }); else H.stop(); $('#go').disabled = on; $('#to3d').disabled = on || !pick; $('#again').disabled = on; if (on) $('#err').textContent = ''; clearInterval(tick); if (on) { const t0 = Date.now(); bar(0); tick = setInterval(() => $('#secs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
 function setStage(s, p) { $('#stage').textContent = s; if (p != null) bar(p); }
-function bar(p) { $('#barI').style.width = Math.round(p * 100) + '%'; }
+function bar(p) { $('#barI').style.width = Math.round(p * 100) + '%'; H.set(p); }
 function fail(e) { $('#err').textContent = e.message || String(e); }
 $('#cancel').onclick = () => abort && (abort.stop = true);
 
@@ -251,7 +261,7 @@ $('#photo').onchange = async (ev) => {
 };
 
 $('#to3d').onclick = async () => {
-  if (!pick) return; busy(true); const chunks = []; let info = null;
+  if (!pick) return; busy(true, pick); const chunks = []; let info = null;
   try {
     for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
       if (o.type === 'stage') setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), null);
@@ -270,7 +280,7 @@ function open(rec) {
   cur = rec; $('#sadd').disabled = false; if ($('#mv').src) URL.revokeObjectURL($('#mv').src);
   $('#mv').src = URL.createObjectURL(rec.glb); $('#view').classList.remove('hide'); $('#title').textContent = rec.title;
   $('#meta').textContent = (rec.glb.size / 1048576).toFixed(1) + 'MB' + (rec.secs ? ' · ' + Math.round(rec.secs) + '초' : '');
-  tab('make'); $('#view').scrollIntoView({ behavior: 'smooth' });
+  tab('make'); reveal('#view'); $('#view').scrollIntoView({ behavior: 'smooth' });
 }
 
 // 내보내기: 바닥 가운데를 원점에, 높이를 맞춘 뒤 원하는 형식으로
@@ -305,8 +315,8 @@ async function exportAs(fmt) {
 let squality = 'fast', scur = null, stick = null;
 document.querySelectorAll('#squal button').forEach((b) => b.onclick = () => { squality = b.dataset.q; document.querySelectorAll('#squal button').forEach((x) => x.classList.toggle('on', x === b)); });
 $('#sprompt').addEventListener('input', warm, { once: true });
-function sbusy(on) { $('#sprog').classList.toggle('on', on); $('#sgo').disabled = on; if (on) $('#serr').textContent = ''; clearInterval(stick); if (on) { const t0 = Date.now(); sbar(0); stick = setInterval(() => $('#ssecs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
-function sbar(p) { $('#sbarI').style.width = Math.round(p * 100) + '%'; }
+function sbusy(on) { $('#sprog').classList.toggle('on', on); if (on) SH.start({ scene: true }); else SH.stop(); $('#sgo').disabled = on; if (on) $('#serr').textContent = ''; clearInterval(stick); if (on) { const t0 = Date.now(); sbar(0); stick = setInterval(() => $('#ssecs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
+function sbar(p) { $('#sbarI').style.width = Math.round(p * 100) + '%'; SH.set(p); }
 $('#sgo').onclick = async () => {
   const text = $('#sprompt').value.trim(); if (!text) return $('#sprompt').focus();
   sbusy(true); const parts = {}; let info = null, spec = null;
@@ -327,7 +337,7 @@ $('#sgo').onclick = async () => {
   } catch (e) { $('#serr').textContent = e.message || String(e); } finally { sbusy(false); }
 };
 function openScene(rec) {
-  scur = rec; tab('scene'); $('#sview').classList.remove('hide');
+  scur = rec; tab('scene'); $('#sview').classList.remove('hide'); reveal('#sview');
   const f = $('#sframe'); const send = () => f.contentWindow.postMessage({ type: 'dobj-scene', files: rec.files }, location.origin);
   if (f.dataset.ready) send(); else { f.dataset.pending = '1'; f.src = 'scene.html?embed=1'; }
   $('#shint').textContent = rec.title + (rec.secs ? ' · ' + Math.round(rec.secs) + '초' : '');
