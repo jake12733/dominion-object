@@ -346,43 +346,42 @@ def orient_yaw(glb, crop_png, steps=36, N=32):
     return best[1], opp - best[0]
 
 
-def rotate_glb(b, yaw):
-    """GLB 뿌리에 Y축 회전 노드를 씌움 (바이너리 덩어리는 그대로)"""
+def rotate_glb(b, q):
+    """GLB 뿌리에 회전 노드(쿼터니언 x y z w)를 씌움 (바이너리 덩어리는 그대로)"""
     jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); rest = b[20 + jl:]
-    sc = j["scenes"][j.get("scene", 0)]; j["nodes"].append({"name": "dobj-face-front", "rotation": [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)], "children": sc["nodes"]})
+    sc = j["scenes"][j.get("scene", 0)]; j["nodes"].append({"name": "dobj-face-front", "rotation": q, "children": sc["nodes"]})
     sc["nodes"] = [len(j["nodes"]) - 1]
     js = json.dumps(j, separators=(",", ":")).encode(); js += b" " * (-len(js) % 4)
     return struct.pack("<III", 0x46546C67, 2, 20 + len(js) + len(rest)) + struct.pack("<II", len(js), 0x4E4F534A) + js + rest
 
 
-def _pp_raster(xy, F, W, H):
-    """삼각형들을 W x H 칸에 찍는다 (numpy 한 번에). 돌려줌: 삼각형 번호, x, y, 무게중심 좌표 3개"""
+def _pp_threads(work, items):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max(1, min(12, int(os.environ.get("DOBJ_CPUS") or 8)))) as ex:
+        return list(ex.map(work, items))
+
+
+def _pp_raster(xy, F, W, H, work, size=700_000):
+    """삼각형들을 W x H 칸에 찍고 묶음마다 work(삼각형 번호, x, y, 무게중심 좌표 3개)를 부름 (여러 갈래로)"""
     import numpy as np
     a, b, c = xy[F[:, 0]], xy[F[:, 1]], xy[F[:, 2]]
     det = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
-    lo = np.floor(np.minimum(np.minimum(a, b), c) - 0.5).astype(np.int64); hi = np.ceil(np.maximum(np.maximum(a, b), c) - 0.5).astype(np.int64)
-    lo = np.maximum(lo, 0); hi = np.minimum(hi, [W - 1, H - 1]); w = hi[:, 0] - lo[:, 0] + 1; h = hi[:, 1] - lo[:, 1] + 1
-    ok = (np.abs(det) > 1e-9) & (w > 0) & (h > 0); T = np.nonzero(ok)[0]; n = (w * h)[T]
-    out = []
-    # 메모리를 아끼려고 800만 칸씩 나눠서
-    cut = np.searchsorted(np.cumsum(n), np.arange(8_000_000, n.sum() + 8_000_000, 8_000_000)) + 1; s = 0
-    for e in cut:
-        t, m = T[s:e], n[s:e]; s = e
-        if not len(t):
-            continue
-        i = np.repeat(t, m); k = np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m); x = lo[i, 0] + k % w[i]; y = lo[i, 1] + k // w[i]
-        px, py = x + 0.5, y + 0.5; d = det[i]
-        w1 = ((px - a[i, 0]) * (c[i, 1] - a[i, 1]) - (py - a[i, 1]) * (c[i, 0] - a[i, 0])) / d
-        w2 = ((b[i, 0] - a[i, 0]) * (py - a[i, 1]) - (b[i, 1] - a[i, 1]) * (px - a[i, 0])) / d
-        w0 = 1 - w1 - w2; q = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
-        out.append([v[q] for v in (i, x, y, w0, w1, w2)])
-    return [np.concatenate(v) for v in zip(*out)]
+    lo = np.maximum(np.floor(np.minimum(np.minimum(a, b), c) - 0.5), 0).astype(np.int32); hi = np.minimum(np.ceil(np.maximum(np.maximum(a, b), c) - 0.5), [W - 1, H - 1]).astype(np.int32)
+    w, h = hi[:, 0] - lo[:, 0] + 1, hi[:, 1] - lo[:, 1] + 1; T = np.nonzero((np.abs(det) > 1e-9) & (w > 0) & (h > 0))[0]; n = (w * h)[T]; end = np.cumsum(n, dtype=np.int64)
+    cut = np.unique(np.concatenate([[0], np.searchsorted(end, np.arange(size, end[-1], size)) + 1, [len(T)]])) if len(T) else [0]
+
+    def one(se):
+        t, m = T[se[0]:se[1]], n[se[0]:se[1]]; i = np.repeat(t, m); k = np.arange(len(i), dtype=np.int32) - np.repeat((np.cumsum(m) - m).astype(np.int32), m); wi = w[i]; dy = k // wi
+        x, y = lo[i, 0] + k - dy * wi, lo[i, 1] + dy; px, py = x + np.float32(0.5) - a[i, 0], y + np.float32(0.5) - a[i, 1]; d = 1 / det[i]; ab, ac = b[i] - a[i], c[i] - a[i]
+        w1 = (px * ac[:, 1] - py * ac[:, 0]) * d; w2 = (ab[:, 0] * py - ab[:, 1] * px) * d; w0 = 1 - w1 - w2; q = np.nonzero((w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4))[0]
+        return work(i[q], x[q], y[q], w0[q, None], w1[q, None], w2[q, None])
+    return _pp_threads(one, list(zip(cut[:-1], cut[1:])))
 
 
 def _pp_sample(I, u, v):
     """그림 I 를 칸 번호 (u, v) 에서 부드럽게 읽음 (칸 가운데가 정수)"""
     import numpy as np
-    h, w = I.shape[:2]; u = np.clip(u, 0, w - 1.001); v = np.clip(v, 0, h - 1.001); x, y = u.astype(np.int64), v.astype(np.int64); fx, fy = u - x, v - y
+    h, w = I.shape[:2]; u = np.clip(u, 0, w - 1.001); v = np.clip(v, 0, h - 1.001); x, y = u.astype(np.int32), v.astype(np.int32); fx, fy = (u - x).astype(np.float32), (v - y).astype(np.float32)
     if I.ndim == 3:
         fx, fy = fx[:, None], fy[:, None]
     return (I[y, x] * (1 - fx) + I[y, x + 1] * fx) * (1 - fy) + (I[y + 1, x] * (1 - fx) + I[y + 1, x + 1] * fx) * fy
@@ -393,25 +392,16 @@ def _pp_smooth(x, a, b):
     t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
 
 
-def _pp_blur(I, s):
-    import numpy as np
-    from scipy.ndimage import gaussian_filter
-    return gaussian_filter(I, (s, s) + (0,) * (I.ndim - 2), mode="constant", truncate=2.5)
-
-
-def _pp_spread(F, n, known, val, screen=1e-4):
-    """그물 위에서 아는 점의 값(known)을 모르는 점으로 부드럽게 퍼뜨림 (라플라스 방정식, 켤레기울기)"""
+def _pp_spread(F, n, known, val):
+    """그물 위에서 아는 점의 값을 모르는 점으로 부드럽게 퍼뜨림 (라플라스 방정식, 켤레기울기). 멀리 갈수록 아는 값의 가운데로"""
     import numpy as np
     from scipy.sparse import coo_matrix, diags
     from scipy.sparse.linalg import cg
     e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]); e = np.concatenate([e, e[:, ::-1]])
     A = coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n)).tocsr(); A.data[:] = 1; deg = np.asarray(A.sum(1)).ravel()
-    out = np.zeros((n, val.shape[1])); out[known] = val[known]; mean = np.median(val[known], 0); u = np.nonzero(~known)[0]
-    if not len(u):
-        return out
-    L = (diags(deg * (1 + screen) + 1e-9) - A).tocsr(); Lu = L[u]; M = Lu[:, u]; B = -(Lu[:, np.nonzero(known)[0]] @ val[known]) + (deg[u] * screen)[:, None] * mean; D = diags(1 / M.diagonal())
-    for c in range(val.shape[1]):
-        out[u, c] = cg(M, B[:, c], x0=np.full(len(u), mean[c]), rtol=2e-3, maxiter=600, M=D)[0]
+    out = np.zeros((n, val.shape[1])); out[known] = val[known]; mid = np.median(val[known], 0); u, k = np.nonzero(~known)[0], np.nonzero(known)[0]
+    L = A[u]; M = (diags(deg[u] * 1.0001 + 1e-9) - L[:, u]).tocsr(); B = L[:, k] @ val[k] + (deg[u] * 0.0001 + 1e-9)[:, None] * mid; D = diags(1 / M.diagonal())
+    out[u] = np.stack(_pp_threads(lambda c: cg(M, B[:, c], x0=np.full(len(u), mid[c]), rtol=3e-3, maxiter=400, M=D)[0], range(val.shape[1])), 1) if len(u) else out[u]
     return out
 
 
@@ -420,64 +410,93 @@ def photo_paint(glb, crop, mask, fov, q=90, flat=0.6):
     안 보이는 면은 만들어진 색을 경계의 색 차이만큼 부드럽게 맞춘다(그물 위 라플라스). 사진에는 이미 명암이 있으니 그 면의 요철은 flat 만큼 눕힌다.
     crop: 자른 사진(0~255, 윤곽의 정수배 크기), mask: 자른 윤곽 0~1, fov: 도"""
     import numpy as np
-    from scipy.ndimage import distance_transform_edt, maximum_filter, minimum_filter
-    j, binc = _og_glb(glb); pr = j["meshes"][0]["primitives"][0]; at = pr["attributes"]; mat = j["materials"][pr.get("material", 0)]
-    P = _og_acc(j, binc, at["POSITION"]).astype(np.float64); N = _og_acc(j, binc, at["NORMAL"]).astype(np.float64); UV = _og_acc(j, binc, at["TEXCOORD_0"]).astype(np.float64)
-    F = _og_acc(j, binc, pr["indices"]).reshape(-1, 3).astype(np.int64)
+    from scipy.ndimage import distance_transform_edt, gaussian_filter, maximum_filter, minimum_filter
+    f32 = np.float32; j, binc = _og_glb(glb); pr = j["meshes"][0]["primitives"][0]; at = pr["attributes"]; mat = j["materials"][pr.get("material", 0)]
+    P, N, UV = (_og_acc(j, binc, at[k]).astype(f32) for k in ("POSITION", "NORMAL", "TEXCOORD_0")); F = _og_acc(j, binc, pr["indices"]).reshape(-1, 3).astype(np.int32)
 
     def pic(ti):
         k = j["textures"][ti]["source"]; bv = j["bufferViews"][j["images"][k]["bufferView"]]; o = bv.get("byteOffset", 0)
-        return k, np.asarray(Image.open(io.BytesIO(binc[o:o + bv["byteLength"]])).convert("RGB"), np.float32)
-    kb, tex = pic(mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]); H, W = tex.shape[:2]
-    R = mask.shape[0]; up = crop.shape[0] / R; tn = math.tan(math.radians(fov) / 2); d = 0.5 / tn; fpx = R / (2 * tn); crop = crop.astype(np.float32)
-    proj = lambda p: (fpx * p[:, 0] / (d - p[:, 2]) + R / 2 - 0.5, -fpx * p[:, 1] / (d - p[:, 2]) + R / 2 - 0.5, d - p[:, 2])  # 칸 가운데가 정수
-    photo = lambda u, v: _pp_sample(crop, (u + 0.5) * up - 0.5, (v + 0.5) * up - 0.5)
+        return k, np.asarray(Image.open(io.BytesIO(binc[o:o + bv["byteLength"]])).convert("RGB"), f32)
+    kb, tex = pic(mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]); H, W = tex.shape[:2]; kn, nm = pic(mat["normalTexture"]["index"]) if flat and "normalTexture" in mat else (None, None)
+    if nm is not None and nm.shape != tex.shape:
+        nm = None
+    R = mask.shape[0]; up = crop.shape[0] // R; tn = math.tan(math.radians(fov) / 2); d = f32(0.5 / tn); fpx = f32(R / (2 * tn)); half = f32(R / 2 - 0.5); crop = crop.astype(f32)
+
+    def proj(p):  # 칸 가운데가 정수
+        z = d - p[:, 2]; k = fpx / z; return p[:, 0] * k + half, half - p[:, 1] * k, z
     # 1) 카메라에서 본 깊이 그림과, 만들어진 색을 같은 카메라로 그린 그림
-    u, v, z = proj(P); t, x, y, w0, w1, w2 = _pp_raster(np.stack([u + 0.5, v + 0.5], 1), F, R, R)
-    zz = z[F[t, 0]] * w0 + z[F[t, 1]] * w1 + z[F[t, 2]] * w2; Z = np.full(R * R, np.inf); np.minimum.at(Z, y * R + x, zz); hit = zz <= Z[y * R + x] + 1e-9; Z = Z.reshape(R, R)
-    sil = np.isfinite(Z); iou = (sil & (mask > 0.5)).sum() / max(1, (sil | (mask > 0.5)).sum())
-    t, x, y, w0, w1, w2 = (a[hit] for a in (t, x, y, w0, w1, w2)); f = F[t]; uv = UV[f[:, 0]] * w0[:, None] + UV[f[:, 1]] * w1[:, None] + UV[f[:, 2]] * w2[:, None]
-    G = np.zeros((R, R, 3), np.float32); G[y, x] = _pp_sample(tex, uv[:, 0] * W - 0.5, uv[:, 1] * H - 0.5)
-    Zf = np.where(sil, Z, 9.0); jump = maximum_filter(Zf, 7) - minimum_filter(Zf, 7)  # 깊이가 뚝 끊기는 곳(팔과 몸 사이 등)은 사진을 믿지 않음
-    edge = distance_transform_edt(mask > 0.9)  # 윤곽에서 몇 칸 안쪽인지
+    u, v, z = proj(P); got = _pp_raster(np.stack([u + f32(0.5), v + f32(0.5)], 1), F, R, R, lambda t, x, y, a, b, c: (t, y * R + x, a, b, c, z[F[t, 0]] * a[:, 0] + z[F[t, 1]] * b[:, 0] + z[F[t, 2]] * c[:, 0]))
+    t, cell, a, b, c, zz = (np.concatenate(g) for g in zip(*got)); o = np.argsort(-zz, kind="stable"); Z = np.full(R * R, np.inf, f32); top = np.zeros(R * R, np.int64); Z[cell[o]] = zz[o]; top[cell[o]] = o  # 가까운 것이 마지막에 덮어씀
+    sil = np.isfinite(Z); s = top[sil]; f = F[t[s]]; uv = UV[f[:, 0]] * a[s] + UV[f[:, 1]] * b[s] + UV[f[:, 2]] * c[s]; G = np.zeros((R * R, 3), f32); G[sil] = _pp_sample(tex, uv[:, 0] * W - f32(0.5), uv[:, 1] * H - f32(0.5))
+    Z, sil, G = Z.reshape(R, R), sil.reshape(R, R), G.reshape(R, R, 3); iou = (sil & (mask > 0.5)).sum() / max(1, (sil | (mask > 0.5)).sum())
+    # 앞에 튀어나온 것(코·팔) 바로 뒤는 사진이 조금만 어긋나도 앞 색이 묻으니 넓게 빼고, 윤곽 가까이도 뺀다
+    Zf = np.where(sil, Z, f32(9)); jump = np.maximum(Zf - minimum_filter(Zf, max(5, R // 60) | 1), 0.6 * (maximum_filter(np.where(sil, Z, 0), 5) - Zf)); edge = distance_transform_edt(mask > 0.9)
+    trust = (_pp_smooth(edge, 2, 9) * (1 - _pp_smooth(jump, 0.03, 0.06))).astype(f32)
 
     def weight(p, n):
-        u, v, z = proj(p); e = np.array([0, 0, d]) - p; e /= np.linalg.norm(e, axis=1, keepdims=True); cos = (n * e).sum(1) / (np.linalg.norm(n, axis=1) + 1e-9)
-        ui, vi = np.clip(np.round(u).astype(int), 0, R - 1), np.clip(np.round(v).astype(int), 0, R - 1)
-        return u, v, (z <= Zf[vi, ui] + 0.012) * _pp_smooth(cos, 0.2, 0.5) * _pp_smooth(edge[vi, ui], 2, 9) * (1 - _pp_smooth(jump[vi, ui], 0.03, 0.08))
-    # 2) 사진과 만들어진 색의 차이(뭉갠 비율)를 재서 안 보이는 면까지 그물을 따라 퍼뜨림
-    E = 24.0; M = (sil & (edge > 6) & (jump < 0.05)).astype(np.float32); s = R / 100; yy, xx = np.mgrid[0:R, 0:R]; C = photo(xx.ravel().astype(np.float64), yy.ravel().astype(np.float64)).reshape(R, R, 3).astype(np.float32)
-    m = _pp_blur(M, s); ratio = np.log((_pp_blur(C * M[..., None], s) / (m[..., None] + 1e-4) + E) / (_pp_blur(G * M[..., None], s) / (m[..., None] + 1e-4) + E)).clip(-0.9, 0.9)
-    K = np.round((P - P.min(0)) / np.ptp(P, 0).max() * 50000).astype(np.int64); _, first, inv = np.unique(K, axis=0, return_index=True, return_inverse=True); inv = inv.ravel(); Pw, FW = P[first], inv[F]
-    Nw = np.zeros_like(Pw); np.add.at(Nw, inv, N); uw, vw, ww = weight(Pw, Nw); val = _pp_sample(ratio.astype(np.float32), uw, vw).astype(np.float64); known = ww > 0.5; X = np.zeros_like(Pw)
-    if known.sum() > 200:
-        X = _pp_spread(FW, len(Pw), known, val)
+        u, v, z = proj(p); e = -p; e[:, 2] += d; cos = (n * e).sum(1) / (np.sqrt((n * n).sum(1) * (e * e).sum(1)) + f32(1e-9)); i = np.clip(np.rint(v), 0, R - 1).astype(np.int32) * R + np.clip(np.rint(u), 0, R - 1).astype(np.int32)
+        return u, v, (z <= Zf.ravel()[i] + f32(0.012)) * _pp_smooth(cos, f32(0.2), f32(0.5)) * trust.ravel()[i]
+    # 2) 사진과 만들어진 색의 차이(뭉갠 비율)를 재서 안 보이는 면까지 그물을 따라 퍼뜨림. 뭉갠 그림이라 4분의 1 크기로 충분
+    E = f32(24); small = lambda I, k: I.reshape(I.shape[0] // k, k, I.shape[1] // k, k, -1).mean((1, 3)); M = (sil & (edge > 6) & (jump < 0.05)).astype(f32)[..., None]
+    blur = lambda I: gaussian_filter(I, (R / 400, R / 400, 0), mode="constant", truncate=2.5); C = crop if up == 1 else small(crop, up); m = blur(small(M, 4)) + f32(1e-4); ratio = np.log((blur(small(C * M, 4)) / m + E) / (blur(small(G * M, 4)) / m + E)).clip(-0.9, 0.9)
+    K = np.round((P - P.min(0)) / np.ptp(P, 0).max() * 50000).astype(np.int64); _, first, inv = np.unique(K[:, 0] << 40 | K[:, 1] << 20 | K[:, 2], return_index=True, return_inverse=True); Pw, FW = P[first], inv[F]
+    Nw = np.stack([np.bincount(inv, N[:, i], len(Pw)) for i in range(3)], 1).astype(f32); uw, vw, ww = weight(Pw, Nw); known = ww > 0.5
+    X = (_pp_spread(FW, len(Pw), known, _pp_sample(ratio, (uw - 1.5) / 4, (vw - 1.5) / 4).astype(np.float64)) if known.sum() > 200 else np.zeros_like(Pw)).astype(f32)[inv]
     # 3) 텍스처 칸마다: 만들어진 색을 맞춘 뒤, 보이는 면은 사진 색으로
-    t, x, y, w0, w1, w2 = _pp_raster(UV * [W, H], F, W, H); f = F[t]; w0, w1, w2 = w0[:, None], w1[:, None], w2[:, None]; mix = lambda A, f: A[f[:, 0]] * w0 + A[f[:, 1]] * w1 + A[f[:, 2]] * w2
-    uu, vv, wt = weight(mix(P, f), mix(N, f)); base = ((tex[y, x] + E) * np.exp(mix(X, inv[f])) - E).clip(0, 255); wt = wt[:, None]; out = tex.copy(); out[y, x] = base * (1 - wt) + photo(uu, vv) * wt
+    out = tex.copy(); ok = np.zeros((H, W), bool); wm = np.zeros((H, W), f32); flatN = np.array([128, 128, 255], f32)
+
+    def texel(t, x, y, a, b, c):
+        f = F[t]; mix = lambda A: A[f[:, 0]] * a + A[f[:, 1]] * b + A[f[:, 2]] * c; col = (tex[y, x] + E) * np.exp(mix(X)) - E; u, v, w = weight(mix(P), mix(N)); s = np.nonzero(w > 0.003)[0]; g = w[s, None]
+        col[s] = col[s] * (1 - g) + _pp_sample(crop, (u[s] + f32(0.5)) * up - f32(0.5), (v[s] + f32(0.5)) * up - f32(0.5)) * g; out[y, x] = col; ok[y, x] = True; wm[y, x] = w; return int((w > 0.5).sum()), len(w)
+    n = np.sum(_pp_raster(UV * np.array([W, H], f32), F, W, H, texel), 0)
     # 4) 조각 바깥 여백을 가장 가까운 칸 색으로 채움 (작게 볼 때 이음매에 옛 색이 비치지 않게)
-    ok = np.zeros((H, W), bool); ok[y, x] = True; dist, (iy, ix) = distance_transform_edt(~ok, return_indices=True); fill = (~ok) & (dist < 24); out[fill] = out[iy[fill], ix[fill]]
-    new = {kb: out}
-    if flat and "normalTexture" in mat:
-        kn, nm = pic(mat["normalTexture"]["index"])
-        if nm.shape[:2] == (H, W):
-            wm = np.zeros((H, W), np.float32); wm[y, x] = wt[:, 0]; wm[fill] = wm[iy[fill], ix[fill]]; wm = wm[..., None] * flat; new[kn] = nm * (1 - wm) + np.array([128, 128, 255], np.float32) * wm
-    info = {"iou": round(float(iou), 3), "covered": round(float((wt > 0.5).mean()), 3), "tone": [round(float(k), 2) for k in np.exp(np.median(X, 0))], "fov": round(float(fov), 1)}
-    return glb_set_images(glb, {k: a.clip(0, 255).astype(np.uint8) for k, a in new.items()}, q), info
+    iy, ix = distance_transform_edt(~ok, return_distances=False, return_indices=True); near = np.abs(iy - np.arange(H)[:, None]) + np.abs(ix - np.arange(W)[None]); fy, fx = np.nonzero((near > 0) & (near < 24)); sy, sx = iy[fy, fx], ix[fy, fx]; out[fy, fx] = out[sy, sx]; new = {kb: out}
+    if nm is not None:
+        wm[fy, fx] = wm[sy, sx]; g = wm[..., None] * f32(flat); new[kn] = nm * (1 - g) + flatN * g
+    info = {"iou": round(float(iou), 3), "covered": round(float(n[0] / max(1, n[1])), 3), "tone": [round(float(k), 2) for k in np.exp(np.median(X, 0))], "fov": round(float(fov), 1)}
+    return glb_set_images(glb, new, q), info
 
 
 def glb_set_images(b, imgs, q=90):
     """GLB 안의 그림 몇 장만 바꿔 끼움 {그림 번호: 배열} (모양·다른 맵은 그대로)"""
-    jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); o = 20 + jl; bl = struct.unpack_from("<I", b, o)[0]; binc = b[o + 8:o + 8 + bl]; new = {}
-    for k, a in imgs.items():
-        buf = io.BytesIO(); Image.fromarray(a).save(buf, "JPEG", quality=q, optimize=True, subsampling=0); j["images"][k]["mimeType"] = "image/jpeg"; new[j["images"][k]["bufferView"]] = buf.getvalue()
-    out = bytearray(); views = []
+    import numpy as np
+    jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); o = 20 + jl; bl = struct.unpack_from("<I", b, o)[0]; binc = b[o + 8:o + 8 + bl]
+
+    def enc(a):
+        f = io.BytesIO(); Image.fromarray(np.rint(a.clip(0, 255)).astype(np.uint8)).save(f, "JPEG", quality=q, subsampling=0); return f.getvalue()
+    new = {j["images"][k]["bufferView"]: d for k, d in zip(imgs, _pp_threads(enc, imgs.values()))}; out = bytearray(); views = []
+    for k in imgs:
+        j["images"][k]["mimeType"] = "image/jpeg"
     for i, v in enumerate(j["bufferViews"]):
         s = v.get("byteOffset", 0); data = new.get(i) or binc[s:s + v["byteLength"]]
         out += b"\0" * (-len(out) % 4); nv = dict(v); nv["byteOffset"] = len(out); nv["byteLength"] = len(data); views.append(nv); out += data
     out += b"\0" * (-len(out) % 4); j["bufferViews"] = views; j["buffers"][0]["byteLength"] = len(out)
     js = json.dumps(j, separators=(",", ":")).encode(); js += b" " * (-len(js) % 4)
     return struct.pack("<III", 0x46546C67, 2, 28 + len(js) + len(out)) + struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(out), 0x004E4942) + bytes(out)
+
+
+def stand_quat(glb):
+    """위에서 내려다본 사진이면 Pixal3D 모델도 그만큼 기울어져 나온다. 바닥에 놓았을 때 서는 자세를 찾아 (세우는 쿼터니언, 각도)를 돌려줌.
+    볼록 껍질에서 아래를 보는 면들을 방향별로 묶어, 넓고(잘 서고) 사진 각도로 있을 법한(덜 기울어진) 바닥을 고른다. 마땅치 않으면 (None, 0)"""
+    import numpy as np
+    from scipy.spatial import ConvexHull
+    j, binc = _og_glb(glb); pr = j["meshes"][0]["primitives"][0]; P = _og_acc(j, binc, pr["attributes"]["POSITION"]).astype(np.float64); F = _og_acc(j, binc, pr["indices"]).reshape(-1, 3).astype(np.int64)
+    H = ConvexHull(P); N = H.equations[:, :3]; T = P[H.simplices]; A = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1) / 2; h = P[H.vertices]; size = np.ptp(P, 0)
+    a, b, c = P[F[:, 0]], P[F[:, 1]], P[F[:, 2]]; vol = np.einsum("ij,ij->i", a, np.cross(b, c)); com = ((a + b + c) / 4 * vol[:, None]).sum(0) / (vol.sum() + 1e-12); best = (0, None, 0)
+    down = np.nonzero(N[:, 1] < -math.cos(math.radians(55)))[0]
+    for i in down[np.argsort(-A[down])[:40]]:
+        near = N @ N[i] > math.cos(math.radians(6)); area = A[near].sum(); n = (N[near] * A[near, None]).sum(0); n /= np.linalg.norm(n)
+        pitch, roll = math.degrees(math.atan2(-n[2], -n[1])), math.degrees(math.asin(max(-1, min(1, n[0]))))  # pitch > 0: 위에서 내려다본 사진
+        if abs(roll) > 15 or not -20 < pitch < 55:
+            continue
+        hold = h[h @ n > (h @ n).max() - 0.02 * size.max()] - com; u = np.cross(n, [1, 0, 0]); u /= np.linalg.norm(u); g = np.sort(np.arctan2(hold @ np.cross(n, u), hold @ u))  # 무게중심이 받침 안에 있어야 안 넘어짐
+        s = area * math.exp(-(pitch / 32) ** 2 - (roll / 10) ** 2) * (1 if len(g) > 2 and np.diff(np.append(g, g[0] + 2 * np.pi)).max() < np.pi else 0.15)
+        if s > best[0]:
+            best = (s, n, area)
+    s, n, area = best
+    if n is None or area < 0.04 * size[0] * size[2]:
+        return None, 0
+    q = np.append(np.cross(n, [0, -1, 0]), 1 - n[1]); q /= np.linalg.norm(q); return [float(v) for v in q], math.degrees(2 * math.acos(min(1, q[3])))
 
 
 def engine_of(quality, tune, views):
@@ -609,10 +628,15 @@ def model(inp):
                 glb, paint = photo_paint(glb, arr(extra["crop"], "RGB"), np.sqrt(arr(extra["mask"], "L") / 255), extra["fov"], flat=float((tune or {}).get("flat", 0.6))); paint["secs"] = round(time.time() - t2, 2)
             except Exception as e:  # 입히기가 실패해도 원래 결과는 보낸다
                 paint = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+        if want:
+            try:
+                quat, deg = stand_quat(glb); glb = rotate_glb(glb, quat) if quat else glb; orient["stand"] = round(deg, 1)
+            except Exception as e:
+                orient["error"] = str(e)[:200]
     elif want and extra.get("crop"):
         yield {"type": "stage", "name": "앞면 맞추는 중"}
         try:
-            t2 = time.time(); yaw, conf = orient_yaw(glb, extra["crop"]); glb = rotate_glb(glb, yaw)
+            t2 = time.time(); yaw, conf = orient_yaw(glb, extra["crop"]); glb = rotate_glb(glb, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)])
             orient = {"yaw": round(math.degrees(yaw)) % 360, "conf": round(float(conf), 3), "secs": round(time.time() - t2, 2)}
         except Exception as e:
             orient = {"error": str(e)[:200]}
