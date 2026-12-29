@@ -85,4 +85,87 @@ class DobjPixalCond:
         return cond(shape_image, False) + cond(tex_image, True)
 
 
-NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond}
+def view_cams(E, tn, masks, pad):
+    """DA3 가 추정한 카메라(세상->카메라 3x4, OpenCV)들을 Pixal3D 카메라로 바꾼다. tn: tan(화각/2), masks: 물건이 가운데 오게 자른 윤곽(V,N,N), pad: 자를 때 여백.
+    좌표: x 오른쪽, y 깊이, z 위. 앞 카메라는 (0,-d,0) 에서 가운데를 본다. 크기는 윤곽을 모두 만족하는 덩어리(비주얼 헐)가 1칸 상자에 들어가게 맞춘다.
+    돌려줌: [{"m", "fov"(자른 자리 1.1 기준)}], 사진마다 덩어리가 윤곽을 채우는 비율 (낮으면 위치가 틀렸거나 다른 물건)"""
+    import math, numpy as np
+    n = len(E); E = [np.asarray(e, float).reshape(3, 4) for e in E]; R = [e[:, :3] for e in E]; C = [-r.T @ e[:, 3] for r, e in zip(R, E)]; N = masks.shape[1]
+    P = [np.eye(3) - np.outer(r[2], r[2]) for r in R]; c = np.linalg.lstsq(sum(P), sum(q @ o for q, o in zip(P, C)), rcond=None)[0]  # 모든 사진 가운데 선이 가장 가까이 모이는 점
+    M = np.stack([R[0][0], R[0][2], -R[0][1]]); A = [np.stack([M @ r[0], -M @ r[1], -M @ r[2]], 1) for r in R]; p = [M @ (o - c) for o in C]
+    p = [q - np.array([p[0][0], 0, p[0][2]]) for q in p]  # 앞 카메라가 정확히 가운데를 보게
+    half = max(np.linalg.norm(q) * t / pad for q, t in zip(p, tn)); H = 1.35 * half; g = (np.arange(60) + .5) / 60 * 2 * H - H; X = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3)
+
+    def pix(i, Y):
+        q = (Y - p[i]) @ A[i]; z = np.maximum(-q[:, 2], 1e-6); u = ((q[:, 0] / z / tn[i] + 1) / 2 * N).astype(int); v = ((1 - q[:, 1] / z / tn[i]) / 2 * N).astype(int); return u, v, (u >= 0) & (u < N) & (v >= 0) & (v < N) & (q[:, 2] < 0)
+    ok = np.ones(len(X), bool)
+    for i in range(n):
+        u, v, k = pix(i, X); k[k] = masks[i][v[k], u[k]]; ok &= k
+    hull = X[ok]; cover = []
+    for i in range(n):
+        im = np.zeros((N, N), bool)
+        if len(hull):
+            r = max(1, int(math.ceil(2 * H / 60 * N / (2 * tn[i] * np.linalg.norm(p[i])) / 2)))
+            u, v, k = pix(i, hull)
+            for a in range(-r, r + 1):
+                for b in range(-r, r + 1):
+                    im[np.clip(v[k] + a, 0, N - 1), np.clip(u[k] + b, 0, N - 1)] = True
+        cover.append(float((im & masks[i]).sum() / max(1, masks[i].sum())))
+    if len(hull) < 50:
+        return None, cover
+    lo, hi = hull.min(0), hull.max(0); w = 2 * max(-lo[0], hi[0], -lo[2], hi[2]); side = any(abs(a[1, 2]) < .8 for a in A[1:])  # 옆에서 본 사진이 있어야 깊이를 안다
+    cy, dep = ((lo[1] + hi[1]) / 2, hi[1] - lo[1]) if side else (0.0, w); k = .96 / max(w, dep); out = []
+    for a, q, t in zip(A, p, tn):
+        q = (q - np.array([0, cy, 0])) * k; m = np.eye(4); m[:3, :3] = a; m[:3, 3] = q; out.append({"m": [round(float(x), 6) for x in m.reshape(-1)], "fov": round(math.degrees(2 * math.atan(t * 1.1 / pad)), 3)})
+    return out, cover
+
+
+class DobjViews:
+    """같은 물건을 다른 쪽에서 찍은 사진들(앞이 첫 장)의 카메라 위치를 Depth Anything 3 Base(Apache-2.0)로 찾아, Pixal3D 여러 장 모델에 넣을 사진 묶음과 카메라로 만든다.
+    배경을 지운 물건만 보고 찾으므로 물건을 돌려 찍었든 사람이 돌며 찍었든 같다 (스캔 6개로 방향 오차 1~7도, 화면 어긋남 약 1%).
+    맞지 않는 사진(윤곽을 95.5% 미만만 채움, 정답은 98% 이상·60도 틀리면 95% 이하)은 뺀다. 남은 게 앞 사진뿐이면 앞 사진 하나로 만든다"""
+    RETURN_TYPES = ("IMAGE", "STRING", "STRING"); RETURN_NAMES = ("images", "cams", "info"); FUNCTION = "run"; CATEGORY = "dobj"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"da3_model": ("DA3_MODEL",), "image1": ("IMAGE",), "mask1": ("MASK",), "image2": ("IMAGE",), "mask2": ("MASK",)},
+                "optional": {"image3": ("IMAGE",), "mask3": ("MASK",), "image4": ("IMAGE",), "mask4": ("MASK",)}}
+
+    def run(self, da3_model, **kw):
+        import json, math, torch, numpy as np, torch.nn.functional as F
+        from comfy_extras.nodes_depth_anything_3 import DA3Inference
+        PAD, S = 1.35, 1024; big, tight, ms = [], [], []
+        for i in range(1, 5):
+            if kw.get(f"image{i}") is None:
+                continue
+            im = kw[f"image{i}"][:1, ..., :3].float().cpu(); H, W = im.shape[1:3]; m = kw[f"mask{i}"]; m = m.reshape(-1, *m.shape[-2:])[:1].float().cpu()
+            if m.shape[1:] != (H, W):
+                m = F.interpolate(m[None], (H, W), mode="bilinear")[0]
+            m = ((m - .5) / .4).clamp(0, 1)  # 윤곽을 또렷하게 (흐린 테두리에 배경색이 묻음)
+            if not (m > .5).any():  # 물건을 못 찾은 사진은 뺌 (앞 사진이면 사진 전체를 물건으로 봄)
+                if big:
+                    continue
+                m = torch.ones_like(m)
+            y, x = torch.nonzero(m[0] > .5, as_tuple=True); x0, x1, y0, y1 = int(x.min()), int(x.max()) + 1, int(y.min()), int(y.max()) + 1; e = max(x1 - x0, y1 - y0); cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            rgba = torch.cat([im * m[..., None], m[..., None]], -1).movedim(-1, 1)
+
+            def cut(pad):  # 가운데·크기를 소수점까지 맞춰 자름
+                h = e * pad / 2; u = torch.linspace(-1 + 1 / S, 1 - 1 / S, S); gx, gy = (cx + u * h) / W * 2 - 1, (cy + u * h) / H * 2 - 1
+                k = max(1.0, 2 * h / S); src = rgba if k < 1.5 else F.interpolate(rgba, scale_factor=1 / k, mode="area")
+                return F.grid_sample(src, torch.stack(torch.meshgrid(gy, gx, indexing="ij")[::-1], -1)[None], mode="bilinear", padding_mode="zeros", align_corners=False)[0]
+            a = cut(PAD); big.append(a[:3].movedim(0, -1)); ms.append(F.interpolate(a[None, 3:], (96, 96), mode="area")[0, 0].numpy() > .5); tight.append(cut(1.1)[:3].movedim(0, -1))
+        import itertools
+        n, info, keep, cams = len(big), [], [0], None
+        for size in range(n, 1, -1):  # 다 맞으면 다 쓰고, 아니면 한 장씩 뺀 묶음 중 가장 잘 맞는 것
+            best = (0.955, None, None)
+            for sub in itertools.combinations(range(1, n), size - 1):
+                sub = [0, *sub]; g = DA3Inference._execute_multiview(da3_model, torch.stack([big[i] for i in sub]), 504, "upper_bound_resize", "first", "cam_dec").args[0]; K = g["intrinsics"][0].float().numpy()
+                c, cover = view_cams(g["extrinsics"][0].float().numpy(), [float(k[0, 2] / k[0, 0]) for k in K], np.stack([ms[i] for i in sub]), PAD); info.append([sub, [round(x, 3) for x in cover]])
+                if c and min(cover) >= best[0]:
+                    best = (min(cover), sub, c)
+            if best[1]:
+                keep, cams = best[1], best[2]; break
+        return (torch.stack([tight[i] for i in keep]), json.dumps({"scale": 1.0, "views": cams}) if cams else "", json.dumps({"used": keep, "tries": info}))
+
+
+NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond, "DobjViews": DobjViews}

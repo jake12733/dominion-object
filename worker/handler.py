@@ -12,8 +12,11 @@ WF = json.load(open(f"{V}/workflows.json", encoding="utf-8"))
 READY = "/tmp/dobj_ready"
 CU130 = "/tmp/dobj_cu130"  # start.sh 가 torch cu130 으로 바꿨을 때만 생김 (GPU 로 모양 정리가 빨라 고해상도 요철 굽기를 켠다)
 GLTFPACK = f"{V}/bin/gltfpack"  # zeux/meshoptimizer gltfpack 1.3 (MIT)
-PIXAL = "/runpod-volume/models/diffusion_models/pixal3d_bf16.safetensors"  # TencentARC Pixal3D (MIT): 사진 픽셀을 3D 로 되쏘아 앞모습이 사진과 맞음. TRELLIS.2 와 뼈대·VAE 가 같아 모델과 조건 노드만 바꿈
-DA3 = "/runpod-volume/models/geometry_estimation/depth_anything_3_small.safetensors"  # Depth Anything 3 Small (Apache-2.0): Pixal3D 에 줄 사진 화각을 잼 (custom_nodes/dobj_fix.py DobjFov)
+MD = "/runpod-volume/models"
+PIXAL = f"{MD}/diffusion_models/pixal3d_int8_convrot.safetensors"  # TencentARC Pixal3D (MIT): 사진 픽셀을 3D 로 되쏘아 앞모습이 사진과 맞음. TRELLIS.2 와 뼈대·VAE 가 같아 모델과 조건 노드만 바꿈
+PIXAL_MV = f"{MD}/diffusion_models/pixal3d_multiview_int8_convrot.safetensors"  # 같은 물건 사진 여러 장용 가중치
+DA3 = f"{MD}/geometry_estimation/depth_anything_3_small.safetensors"  # Depth Anything 3 (Apache-2.0): Small 은 사진 1장의 화각, Base 는 여러 장의 카메라 위치 (custom_nodes/dobj_fix.py)
+DA3_MV = f"{MD}/geometry_estimation/depth_anything_3_base.safetensors"
 ENGINE = f"{V}/engine"  # 배경 엔진: compose.py, library.json, spec_prompt.md
 
 
@@ -506,8 +509,8 @@ def stand_quat(glb):
 
 
 def engine_of(quality, tune, views):
-    """어느 3D 모델로 만들지: 사진 1장이면 pixal (모델 파일이 볼륨에 있을 때), 여러 장이거나 tune engine=trellis 면 trellis"""
-    return "pixal" if (tune or {}).get("engine") != "trellis" and not views and os.path.exists(PIXAL) else "trellis"
+    """어느 3D 모델로 만들지: 모델 파일이 볼륨에 있으면 pixal (여러 장이면 여러 장용), 없거나 tune engine=trellis 면 trellis"""
+    return "pixal" if (tune or {}).get("engine") != "trellis" and all(map(os.path.exists, (PIXAL_MV, DA3_MV) if views else (PIXAL,))) else "trellis"
 
 
 def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None):
@@ -531,23 +534,33 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         i = wf["241"]["inputs"]; [i.pop(k) for k in [k for k in i if k.startswith("sign_mode.")]]; i["sign_mode"] = q["sign"]
         i.update({"sign_mode.qef": False, "sign_mode.fill": max(0.0, min(1000.0, q.get("fill", 20.0)))} if q["sign"] == "solid" else {"sign_mode.qef": True, "sign_mode.manifold": False})
     if px:  # ComfyUI 공식 Pixal3D 틀과 같은 연결. 화각은 공식 틀의 MoGe(가중치가 비상업 전용) 대신 DA3 로 잼. 화각이 틀리면 안 보이는 옆이 망가짐(23도 로봇을 35도로 넣으면 바퀴가 무너짐)
-        fov = max(15.0, min(75.0, q["fov"])) if q.get("fov") else 32.0
+        wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL_MV if views else PIXAL)
+        fov = max(15.0, min(75.0, q["fov"])) if q.get("fov") else 32.0; mask = wf["312"]["inputs"]["masks"]
         if not q.get("fov") and os.path.exists(DA3):
             wf["55"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3), "weight_dtype": "fp32"}}
-            wf["242"] = {"class_type": "DobjFov", "inputs": {"da3_model": ["55", 0], "image": ["122", 0], "mask": wf["312"]["inputs"]["masks"], "pad_factor": wf["312"]["inputs"]["pad_factor"]}}
+            wf["242"] = {"class_type": "DobjFov", "inputs": {"da3_model": ["55", 0], "image": ["122", 0], "mask": mask, "pad_factor": wf["312"]["inputs"]["pad_factor"]}}
             fov = ["242", 0]
-        wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
-        wf["299"] = {"class_type": "Pixal3DConditioning", "inputs": dict(wf["299"]["inputs"], camera_angle_x=fov)}
         if q["hard"]:
-            wf["706"] = {"class_type": "ThresholdMask", "inputs": {"mask": wf["312"]["inputs"]["masks"], "value": min(0.99, q["hard"])}}; wf["312"]["inputs"]["masks"] = ["706", 0]
-        if q["blur"]:  # 색 단계는 또렷한 사진으로 (뭉갠 사진을 쓰면 안 보이는 뒤쪽이 분홍·노랑으로 물듦)
-            wf["708"] = copy.deepcopy(wf["299"]); wf["98"]["inputs"].update(positive=["708", 0], negative=["708", 1])
-            wf["707"] = {"class_type": "ImageBlur", "inputs": {"image": wf["299"]["inputs"]["image"], "blur_radius": min(31, math.ceil(q["blur"] * 2)), "sigma": q["blur"]}}; wf["299"]["inputs"]["image"] = ["707", 0]
+            wf["706"] = {"class_type": "ThresholdMask", "inputs": {"mask": mask, "value": min(0.99, q["hard"])}}; wf["312"]["inputs"]["masks"] = ["706", 0]
+        pic, cams = ["312", 0], ""
+        if views:  # 배경 지운 사진들로 카메라 위치를 찾아, 앞 사진 기준으로 줄 세움
+            vi = {"da3_model": ["57", 0], "image1": ["122", 0], "mask1": mask}; wf["57"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3_MV), "weight_dtype": "fp32"}}
+            for i, v in enumerate(views[:3]):
+                wf[f"6{i}0"] = {"class_type": "LoadImage", "inputs": {"image": v}}; wf[f"6{i}1"] = {"class_type": "RemoveBackground", "inputs": dict(wf["192"]["inputs"], image=[f"6{i}0", 0])}
+                vi.update({f"image{i + 2}": [f"6{i}0", 0], f"mask{i + 2}": [f"6{i}1", 0]})
+            wf["709"] = {"class_type": "DobjViews", "inputs": vi}; pic, cams = ["709", 0], ["709", 1]
+            wf["710"] = {"class_type": "PreviewAny", "inputs": {"source": ["709", 2]}}
+        wf["707"] = {"class_type": "ImageBlur", "inputs": {"image": pic, "blur_radius": min(31, math.ceil(q["blur"] * 2)), "sigma": q["blur"]}} if q["blur"] else None
+        # 색 단계는 또렷한 사진으로 (뭉갠 사진을 쓰면 안 보이는 뒤쪽이 분홍·노랑으로 물듦)
+        wf["299"] = {"class_type": "DobjPixalCond", "inputs": {"clip_vision_model": wf["299"]["inputs"]["clip_vision_model"], "shape_image": ["707", 0] if q["blur"] else pic, "tex_image": pic, "fov": fov, "cams": cams}}
+        wf["98"]["inputs"].update(positive=["299", 2], negative=["299", 3])
+        if not q["blur"]:
+            wf.pop("707")
     pos = ["299", 0]
-    if views:  # 앞 사진을 더 믿는다 (평균에서 front 배)
+    if views and not px:  # 앞 사진을 더 믿는다 (평균에서 front 배)
         wf["298"] = {"class_type": "ConditioningSetAreaStrength", "inputs": {"conditioning": pos, "strength": front}}
         pos = ["298", 0]
-    for i, v in enumerate(views[:3]):  # 사진마다 배경 지우고 조건을 만들어 한 목록으로 묶으면, 매 걸음 모든 사진의 예측을 평균한다 (TRELLIS 다중 사진 multidiffusion)
+    for i, v in enumerate([] if px else views[:3]):  # 사진마다 배경 지우고 조건을 만들어 한 목록으로 묶으면, 매 걸음 모든 사진의 예측을 평균한다 (TRELLIS 다중 사진 multidiffusion)
         a, b, c, d = (f"6{i}{j}" for j in range(4))
         wf[a] = {"class_type": "LoadImage", "inputs": {"image": v}}
         wf[b] = {"class_type": "RemoveBackground", "inputs": dict(wf["192"]["inputs"], image=[a, 0])}
@@ -576,7 +589,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         wf["210"]["inputs"].pop("normal_map", None); wf.pop("224", None)
     if extra is not None:  # 앞면 맞추기용: 배경 지운 앞 사진
         wf["700"] = {"class_type": "SaveImage", "inputs": {"images": ["312", 0], "filename_prefix": "dobj/crop"}}
-        if px and q.get("paint", True):  # 사진 색 입히기용: 윤곽
+        if px and not views and q.get("paint", True):  # 사진 색 입히기용: 윤곽
             c = wf["312"]["inputs"]  # ComfyUI 0.50 의 자르기 노드는 윤곽을 안 내보내서, 윤곽 그림을 같은 자리로 한 번 더 자름(값은 제곱이 됨)
             wf["701"] = {"class_type": "MaskToImage", "inputs": {"mask": c["masks"]}}
             wf["704"] = {"class_type": "ImageCropToMask", "inputs": dict(c, images=["701", 0])}
@@ -596,6 +609,8 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
                 extra["crop"] = view(v["700"]["images"][0])
                 if v.get("702", {}).get("images"):
                     extra["mask"] = view(v["702"]["images"][0]); extra["fov"] = float(v["703"]["text"][0]) if isinstance(fov, list) else fov
+            if extra is not None and v.get("710", {}).get("text"):
+                extra["views"] = json.loads(v["710"]["text"][0])
             yield "glb", glb_jpeg(view(v["322"]["3d"][0]), q.get("jpeg", 88)), p
 
 
@@ -617,7 +632,7 @@ def model(inp):
             glb, slow = v, p
     orient = paint = None
     if px:  # 사진과 같은 자세(+Z 가 앞)로 나와서 앞면 찾기가 필요 없음
-        orient = {"yaw": 0, "by": "pixal"}
+        orient = {"yaw": 0, "by": "pixal", **({"views": extra["views"]} if extra.get("views") else {})}
         if extra.get("mask"):
             yield {"type": "stage", "name": "사진 색 입히는 중"}
             try:
