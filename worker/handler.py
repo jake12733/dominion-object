@@ -508,6 +508,16 @@ def stand_quat(glb):
     q = np.append(np.cross(n, [0, -1, 0]), 1 - n[1]); q /= np.linalg.norm(q); return [float(v) for v in q], math.degrees(2 * math.acos(min(1, q[3])))
 
 
+def settle(glb, turn):
+    """Pixal3D 결과는 사진과 같은 자세(+Z 가 앞, 내려다본 만큼 기욺)라 바닥에 세운다. turn: 앞이 -X 라고 알고 스스로 90도 돌리는 화면(미리보기·본섭·오브젝트 앱·배경)에 맞춤. 돌려줌: GLB, 앞면 정보"""
+    o = {"yaw": -90 if turn else 0, "by": "pixal"}
+    try:
+        quat, deg = stand_quat(glb); glb = rotate_glb(glb, quat) if quat else glb; o["stand"] = round(deg, 1)
+    except Exception as e:
+        o["error"] = str(e)[:200]
+    return (rotate_glb(glb, [0, -math.sqrt(0.5), 0, math.sqrt(0.5)]) if turn else glb), o
+
+
 def engine_of(quality, tune, views):
     """어느 3D 모델로 만들지: 모델 파일이 볼륨에 있으면 pixal (여러 장이면 여러 장용), 없거나 tune engine=trellis 면 trellis"""
     return "pixal" if (tune or {}).get("engine") != "trellis" and all(map(os.path.exists, (PIXAL_MV, DA3_MV) if views else (PIXAL,))) else "trellis"
@@ -635,8 +645,7 @@ def model(inp):
         else:
             glb, slow = v, p
     orient = paint = None
-    if px:  # 사진과 같은 자세(+Z 가 앞)로 나와서 앞면 찾기가 필요 없음
-        orient = {"yaw": 0, "by": "pixal", **({"views": extra["views"]} if extra.get("views") else {})}
+    if px:
         if extra.get("mask"):
             yield {"type": "stage", "name": "사진 색 입히는 중"}
             try:
@@ -645,12 +654,9 @@ def model(inp):
                 glb, paint = photo_paint(glb, arr(extra["crop"], "RGB"), np.sqrt(arr(extra["mask"], "L") / 255), extra["fov"], flat=float((tune or {}).get("flat", 0.6))); paint["secs"] = round(time.time() - t2, 2)
             except Exception as e:  # 입히기가 실패해도 원래 결과는 보낸다
                 paint = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
-        try:
-            quat, deg = stand_quat(glb); glb = rotate_glb(glb, quat) if quat else glb; orient["stand"] = round(deg, 1)
-        except Exception as e:
-            orient["error"] = str(e)[:200]
-        if not want:  # 앞면 맞추기를 안 부른 화면(미리보기·본섭·오브젝트 앱)은 앞이 -X 라고 알고 스스로 90도 돌림
-            glb = rotate_glb(glb, [0, -math.sqrt(0.5), 0, math.sqrt(0.5)]); orient["yaw"] = -90
+        glb, orient = settle(glb, not want)
+        if extra.get("views"):
+            orient["views"] = extra["views"]
     elif want and extra.get("crop"):
         yield {"type": "stage", "name": "앞면 맞추는 중"}
         try:
@@ -721,7 +727,7 @@ def scene(inp):
                 if kind == "stage":
                     yield {"type": "stage", "name": f"{label}: {v}", "p": p}
                 else:
-                    glb = v
+                    glb = settle(v, True)[0] if engine_of("fast", None, ()) == "pixal" else v
             open(f"{d}/objects/{it['id']}.glb", "wb").write(meshopt(glb)[0])
         except Exception as e:  # 물체 하나가 실패해도 장면은 보낸다 (앱은 없는 파일을 건너뜀)
             yield {"type": "warn", "message": f"{it.get('prompt', '')}: {str(e)[:200]}"}
