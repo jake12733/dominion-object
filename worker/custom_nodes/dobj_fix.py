@@ -162,14 +162,19 @@ class Views:
         return L, float((hi - lo).max() / 2)
 
     def guess(s, ids, look, t, order, flip, res):
-        """DA3 에 한 번 묻고 (R, p, s, f) 로"""
+        """DA3 에 한 번 묻고 (R, p, s, f) 로. 말이 안 되는 답이면 None"""
         import numpy as np, torch
         ims = [s.shoot(ids[a], look[a], t[a], 768)[:3].movedim(0, -1) for a in order]; E, tn = s.ask(torch.stack([x.flip(1) for x in ims] if flip else ims), res); n = len(ids); R, T, tt = [None] * n, [None] * n, [None] * n; M = np.diag([-1.0, 1, 1]) if flip else np.eye(3)
+        if not (np.isfinite(E).all() and np.isfinite(tn).all()):
+            return None
         for a, e, k in zip(order, E, tn):
             R[a], T[a], tt[a] = M @ e[:3, :3] @ M, M @ e[:3, 3], k
         P = [np.eye(3) - np.outer(r[2], r[2]) for r in R]; c = np.linalg.lstsq(sum(P), sum(p @ (-r.T @ x) for p, r, x in zip(P, R, T)), rcond=None)[0]; out = []  # 모든 카메라의 가운데 선이 가장 가까이 모이는 점
         for a, i in enumerate(ids):
-            q = R[a] @ c + T[a]; q = look[a].T @ np.array([q[0] / tt[a] * t[a], q[1] / tt[a] * t[a], q[2]]) * tt[a] / t[a]; out.append([look[a].T @ R[a], q[:2] / q[2] * s.f[i] + s.wh[i], q[2] / s.f[i], s.f[i]])  # 화각은 DA3 값(늘 약 40도) 대신 우리 값으로, 보이는 크기는 그대로
+            q = R[a] @ c + T[a]
+            if q[2] <= 0:  # 물건이 카메라 뒤에 있음 (다른 물건 사진이 섞이면 가끔)
+                return None
+            q = look[a].T @ np.array([q[0] / tt[a] * t[a], q[1] / tt[a] * t[a], q[2]]) * tt[a] / t[a]; out.append([look[a].T @ R[a], q[:2] / q[2] * s.f[i] + s.wh[i], q[2] / s.f[i], s.f[i]])  # 화각은 DA3 값(늘 약 40도) 대신 우리 값으로, 보이는 크기는 그대로
         R0, s0 = out[0][0], out[0][2]
         return [[r @ R0.T, p, z / s0, f] for r, p, z, f in out]
 
@@ -232,7 +237,7 @@ class Views:
         b = least_squares(lambda x: np.concatenate([gap(x) / sigma, x]), np.zeros(7 * n - 6), max_nfev=20, diff_step=1e-2); return cams(b.x), float(np.sqrt((gap(b.x) ** 2).sum() / 10 / n))
 
     def solve(s, ids, tries=(((0, 1), 0, 756), ((1, 0), 1, 504), ((0, 1), 1, 504), ((1, 0), 0, 756))):
-        """ids 사진들(첫 장이 앞)의 카메라. 돌려줌: 카메라, 윤곽 어긋남"""
+        """ids 사진들(첫 장이 앞)의 카메라. 돌려줌: 카메라(못 찾으면 None), 윤곽 어긋남"""
         import numpy as np
         n = len(ids); e = max(s.size[i] / s.wh[i].max() for i in ids); cs = None
         for _ in range(2):
@@ -243,7 +248,10 @@ class Views:
                 for i, L, z in zip(ids, look, far):
                     q = s.ray(i, s.edge[i]) @ L.T; need.append(np.abs(q[:, :2] / q[:, 2:]).max() * z)
                 t = [1.1 * max(need) / z for z in far]
-            cs = s.recenter(ids, s.mean([s.guess(ids, look, t, [(a + (n - 1) * o[0]) % n for a in range(n)], fl, res) for o, fl, res in tries]))
+            L = [c for o, fl, res in tries if (c := s.guess(ids, look, t, [(a + (n - 1) * o[0]) % n for a in range(n)], fl, res))]
+            if not L:
+                return None, 1.0
+            cs = s.recenter(ids, s.mean(L))
         return s.fit(ids, cs)
 
     def shots(s, ids, cs):
@@ -287,8 +295,11 @@ class DobjViews:
         v = Views(pics, foc, ask); n = len(pics); info = []; best = None
         for size in range(n, 1, -1):  # 다 맞으면 다 쓰고, 아니면 한 장씩 뺀 묶음 중 가장 잘 맞는 것
             for sub in itertools.combinations(range(1, n), size - 1):
-                sub = [0, *sub]; cs, gap = v.solve(sub); pic, cams, cover = v.shots(sub, cs); info.append({"ids": sub, "gap": round(gap, 5), "cover": [round(c, 3) for c in cover], "cams": [[[round(float(x), 6) for x in c[0].reshape(-1)], [round(float(x), 2) for x in c[1]], round(c[2], 6), round(c[3], 2)] for c in cs]})
-                if cams and gap < GAP and min(cover) > .97 and (not best or gap < best[0]):
+                sub = [0, *sub]; cs, gap = v.solve(sub)
+                if not cs:
+                    info.append({"ids": sub, "gap": 1.0, "cover": [0.0], "cams": []}); continue
+                pic, cams, cover = v.shots(sub, cs); info.append({"ids": sub, "gap": round(gap, 5), "cover": [round(c, 3) for c in cover], "cams": [[[round(float(x), 6) for x in c[0].reshape(-1)], [round(float(x), 2) for x in c[1]], round(c[2], 6), round(c[3], 2)] for c in cs]})
+                if cams and gap < GAP and min(cover) > COVER and (not best or gap < best[0]):
                     best = (gap, sub, pic, cams)
             if best:
                 break
@@ -298,4 +309,5 @@ class DobjViews:
 
 
 GAP = .008  # 윤곽 어긋남이 이보다 크면 다른 물건이거나 카메라를 못 찾은 것
+COVER = .9  # 모든 윤곽을 만족하는 덩어리가 어느 사진의 윤곽을 이만큼도 못 채우면 다른 물건 (합성 시험: 같은 물건 .93~1, 섞인 사진 대개 0~.86)
 NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond, "DobjViews": DobjViews}
