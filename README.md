@@ -18,8 +18,8 @@
 
 배경([배경] 탭):
 
-1. 글 → Qwen3-4B 가 장면 설계(JSON: 지형 종류, 바닥, 하늘, 안개, 숲 밀도, 물체 목록)
-2. `engine/compose.py`(numpy·PIL·scipy, 0.2~0.7초)가 지형 높이·섞임 지도·나무/풀/바위 배치를 만듦
+1. 글 → Qwen3-4B 가 장면 설계(JSON: 지형 종류, 바닥, 하늘, 안개, 숲 밀도, 물체 목록). 지형은 해안·호수·섬·산·평지·눈산에 더해 사막 모래언덕·강 골짜기·해변·메사(협곡)·농지·마을
+2. `engine/compose.py`(numpy·PIL·scipy, 0.2~0.7초)가 지형 높이·섞임 지도·나무/풀/바위 배치를 만듦. 마을은 길·광장·집·울타리·가로등·우물, 농지는 농가·밭·건초, 강에는 강폭에 맞춘 다리를 저절로 놓고, 물에 걸친 물체는 가까운 마른 땅으로 옮김
 3. 자산 목록에 없는 물체는 위 3D 엔진(TRELLIS.2)으로 바로 만들어 넣음 (빠르게 1개, 정교하게 4개)
 4. 앱의 `docs/engine`(three.js)이 PBR 재질, HDRI 하늘빛, 그림자, AO, 블룸, 톤 매핑, 안개, 물, GPU 인스턴싱 숲으로 보여 주고, 이동·회전·크기·복제·삭제, 시간·안개 조절, 경로 추적 사진 렌더(three-gpu-pathtracer), GLB 내보내기를 함. [지금 물체 넣기]로 만든 물체를 장면에 바로 넣음
 
@@ -46,8 +46,8 @@
 
 - `docs/`: 앱(PWA). GitHub Pages 로 배포. 서버 키는 기기 안(localStorage)에만 저장
   - `docs/scene.html`, `docs/engine/*.js`: 도미니온 엔진(장면 보기·편집·사진 렌더). 앱 안에서는 `scene.html?embed=1` 로 끼워 씀. 규약은 `engine/README.md`
-  - `docs/assets/`: Poly Haven CC0 자산(지형 재질 6종, HDRI 6종, 나무·풀·바위·성·등대·배 등 20개, 89MB)
-  - `docs/scenes/`: 예시 장면 3개(`scene.html?s=scenes/coast/`)
+  - `docs/assets/`: CC0 자산 225MB(Poly Haven 모델·땅 재질 16종·HDRI 6종, 직접 만든 집 4종·헛간·창고·노점·우물·울타리·다리·폐허·수레·건초·선인장도 CC0). `assets/lite/` 는 폰용 가벼운 판(모델 그림 512, 땅 1K, HDRI 1K): 폰 첫 내려받기 7~20MB(마을 실측 15MB), 예전 28~32MB
+  - `docs/scenes/`: 예시 장면 9개(coast·camping·snowcastle·desert·valley·village·beach·mesa·farmland, 예: `scene.html?s=scenes/village/`). 사진 렌더는 실시간과 같은 높이 안개, 풀 45m·덤불 90m까지(RTX 4060 64표본 14~36초)
 - `engine/`: 서버의 장면 설계 엔진 `compose.py`, 자산 목록 `library.json`, LLM 지시문 `spec_prompt.md`, 자산 다시 만들기 도구(실행에는 필요 없음)
 - 안드로이드 APK: PWABuilder(Bubblewrap, TWA)로 만든 것. 앱 연결 파일은 jake12733.github.io/.well-known/assetlinks.json
 - `worker/`: RunPod 서버리스 워커. 이미지 `runpod/worker-comfyui:5.10.0-base` + 네트워크 볼륨 `dobj-fast`(CA-MTL-1 고성능, `/runpod-volume`)
