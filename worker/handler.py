@@ -379,13 +379,6 @@ def _pp_raster(xy, F, W, H):
     return [np.concatenate(v) for v in zip(*out)]
 
 
-def _pp_box(I, r):
-    """(2r+1) 칸 네모 평균 (누적합)"""
-    import numpy as np
-    P = np.pad(I, [(r + 1, r), (r + 1, r)] + [(0, 0)] * (I.ndim - 2), mode="edge").cumsum(0, dtype=np.float64).cumsum(1); k = 2 * r + 1
-    return (P[k:, k:] - P[:-k, k:] - P[k:, :-k] + P[:-k, :-k]) / (k * k)
-
-
 def _pp_sample(I, u, v):
     """그림 I 를 칸 번호 (u, v) 에서 부드럽게 읽음 (칸 가운데가 정수)"""
     import numpy as np
@@ -402,7 +395,7 @@ def _pp_smooth(x, a, b):
 
 def photo_paint(glb, crop, mask, fov, q=90):
     """Pixal3D 결과는 자른 사진과 픽셀이 맞는다(카메라: +Z 쪽, 거리 0.5/tan(fov/2)). 사진에 보이는 면에는 사진 색을 그대로 입히고,
-    안 보이는 면은 만들어진 색을 사진 쪽으로 맞춰 이음매를 부드럽게 잇는다. crop: HxWx3 float(0~255), mask: HxW 0~1, fov: 도"""
+    안 보이는 면은 만들어진 색을 사진 쪽으로 맞춰 이음매를 부드럽게 잇는다. crop: 자른 사진(0~255, 윤곽의 정수배 크기), mask: 자른 윤곽 0~1, fov: 도"""
     import numpy as np
     from scipy.ndimage import distance_transform_edt, maximum_filter, minimum_filter
     j, binc = _og_glb(glb); pr = j["meshes"][0]["primitives"][0]; at = pr["attributes"]
@@ -410,7 +403,7 @@ def photo_paint(glb, crop, mask, fov, q=90):
     F = _og_acc(j, binc, pr["indices"]).reshape(-1, 3).astype(np.int64)
     ti = j["materials"][pr.get("material", 0)]["pbrMetallicRoughness"]["baseColorTexture"]["index"]; bv = j["bufferViews"][j["images"][j["textures"][ti]["source"]]["bufferView"]]
     o = bv.get("byteOffset", 0); tex = np.asarray(Image.open(io.BytesIO(binc[o:o + bv["byteLength"]])).convert("RGB"), np.float32); H, W = tex.shape[:2]
-    R = crop.shape[0]; tn = math.tan(math.radians(fov) / 2); d = 0.5 / tn; fpx = R / (2 * tn)
+    R = mask.shape[0]; up = crop.shape[0] / R; tn = math.tan(math.radians(fov) / 2); d = 0.5 / tn; fpx = R / (2 * tn)
     proj = lambda p: (fpx * p[:, 0] / (d - p[:, 2]) + R / 2, -fpx * p[:, 1] / (d - p[:, 2]) + R / 2, d - p[:, 2])
     # 1) 카메라에서 본 깊이 그림
     u, v, z = proj(P); t, x, y, w0, w1, w2 = _pp_raster(np.stack([u + 0.5, v + 0.5], 1), F, R, R)
@@ -425,11 +418,11 @@ def photo_paint(glb, crop, mask, fov, q=90):
     seen = z <= Zf[vi, ui] + 0.012
     edge = distance_transform_edt(mask > 0.9)  # 윤곽에서 몇 칸 안쪽인지
     wt = seen * _pp_smooth(cos, 0.2, 0.5) * _pp_smooth(edge[vi, ui], 2, 9) * (1 - _pp_smooth(jump[vi, ui], 0.03, 0.08))
-    ph = _pp_sample(crop.astype(np.float32), u, v); gen = tex[y, x]
+    cu, cv = (u + 0.5) * up - 0.5, (v + 0.5) * up - 0.5; ph = _pp_sample(crop.astype(np.float32), cu, cv); gen = tex[y, x]
     # 3) 만들어진 색을 사진 색에 맞춤(보이는 면에서 잰 채널별 비율을 전체에)
     g = wt > 0.8; gain = np.ones(3)
     if g.sum() > 5000:
-        A, B = _pp_sample(_pp_box(crop, 8), u[g], v[g]), gen[g]; gain = np.clip(np.median(A, 0) / (np.median(B, 0) + 1), 0.75, 1.35)
+        A, B = ph[g], gen[g]; gain = np.clip(np.median(A, 0) / (np.median(B, 0) + 1), 0.75, 1.35)
     base = np.clip(gen * gain, 0, 255); out = np.clip(tex * gain, 0, 255); wt = wt[:, None]; out[y, x] = base * (1 - wt) + ph * wt
     # 4) 조각 바깥 여백을 가장 가까운 칸 색으로 채움 (작게 볼 때 이음매에 옛 색이 비치지 않게)
     ok = np.zeros((H, W), bool); ok[y, x] = True; dist, (iy, ix) = distance_transform_edt(~ok, return_indices=True); fill = (~ok) & (dist < 24); out[fill] = out[iy[fill], ix[fill]]
@@ -515,8 +508,12 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     if extra is not None:  # 앞면 맞추기용: 배경 지운 앞 사진
         wf["700"] = {"class_type": "SaveImage", "inputs": {"images": ["312", 0], "filename_prefix": "dobj/crop"}}
         if "242" in wf and q.get("paint", True):  # 사진 색 입히기용: 윤곽과 화각
-            wf["701"] = {"class_type": "MaskToImage", "inputs": {"mask": ["312", 1]}}
-            wf["702"] = {"class_type": "SaveImage", "inputs": {"images": ["701", 0], "filename_prefix": "dobj/mask"}}
+            c = wf["312"]["inputs"]  # ComfyUI 0.50 의 자르기 노드는 윤곽을 안 내보내서, 윤곽 그림을 같은 자리로 한 번 더 자름(값은 제곱이 됨)
+            wf["701"] = {"class_type": "MaskToImage", "inputs": {"mask": c["masks"]}}
+            wf["704"] = {"class_type": "ImageCropToMask", "inputs": dict(c, images=["701", 0])}
+            wf["702"] = {"class_type": "SaveImage", "inputs": {"images": ["704", 0], "filename_prefix": "dobj/mask"}}
+            wf["705"] = {"class_type": "ImageCropToMask", "inputs": dict(c, width=2048, height=2048)}  # 입힐 사진은 두 배로 또렷하게
+            wf["700"]["inputs"]["images"] = ["705", 0]
             wf["703"] = {"class_type": "PreviewAny", "inputs": {"source": ["242", 0]}}
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
         wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
@@ -556,7 +553,7 @@ def model(inp):
             try:
                 import numpy as np
                 t2 = time.time(); arr = lambda b, m: np.asarray(Image.open(io.BytesIO(b)).convert(m), np.float32)
-                glb, paint = photo_paint(glb, arr(extra["crop"], "RGB"), arr(extra["mask"], "L") / 255, extra["fov"]); paint["secs"] = round(time.time() - t2, 2)
+                glb, paint = photo_paint(glb, arr(extra["crop"], "RGB"), np.sqrt(arr(extra["mask"], "L") / 255), extra["fov"]); paint["secs"] = round(time.time() - t2, 2)
             except Exception as e:  # 입히기가 실패해도 원래 결과는 보낸다
                 paint = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
     elif want and extra.get("crop"):
