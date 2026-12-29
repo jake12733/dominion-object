@@ -181,6 +181,8 @@ document.querySelectorAll('nav button').forEach((b) => b.onclick = () => tab(b.d
 function tab(t) { document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x.dataset.t === t)); document.querySelectorAll('section').forEach((s) => s.classList.toggle('on', s.id === t)); if (t === 'lib') showLib(); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 진행 확인은 잠깐 끊겨도(망 흔들림, 429·5xx) 몇 번 다시 묻는다. 한 번 실패로 만든 결과를 버리지 않게
+async function rpRetry(p) { for (let k = 0; ; k++) { try { return await rp(p); } catch (e) { if (k >= 5 || /401|설정/.test(e.message)) throw e; await sleep(1500 * (k + 1)); } } }
 async function rp(p, body) {
   if (!cfg.endpoint || !cfg.key) { tab('set'); throw new Error('설정에서 서버 연결 정보를 먼저 넣어 주세요'); }
   const r = await fetch(API + cfg.endpoint + p, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -193,7 +195,7 @@ async function* job(input, wait = setStage) {
   const t0 = Date.now();
   for (;;) {
     if (abort.stop) { rp('/cancel/' + id, {}).catch(() => {}); throw new Error('취소했습니다'); }
-    const s = await rp('/stream/' + id);
+    const s = await rpRetry('/stream/' + id);
     if (s.status === 'IN_QUEUE') wait(Date.now() - t0 > 8000 ? '서버 깨우는 중 (처음 한 번 30초~1분)' : '차례 기다리는 중');
     for (const it of s.stream || []) { const o = it.output; if (o?.type === 'error') throw new Error(o.message); yield o; }
     if (['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(s.status)) { if (s.status !== 'COMPLETED') throw new Error('작업이 멈췄습니다: ' + s.status); return; }
@@ -201,7 +203,7 @@ async function* job(input, wait = setStage) {
   }
 }
 let tick = null;
-function busy(on) { $('#prog').classList.toggle('on', on); $('#go').disabled = on; $('#to3d').disabled = on || !pick; $('#again').disabled = on; $('#err').textContent = ''; clearInterval(tick); if (on) { const t0 = Date.now(); bar(0); tick = setInterval(() => $('#secs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
+function busy(on) { $('#prog').classList.toggle('on', on); $('#go').disabled = on; $('#to3d').disabled = on || !pick; $('#again').disabled = on; if (on) $('#err').textContent = ''; clearInterval(tick); if (on) { const t0 = Date.now(); bar(0); tick = setInterval(() => $('#secs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
 function setStage(s, p) { $('#stage').textContent = s; if (p != null) bar(p); }
 function bar(p) { $('#barI').style.width = Math.round(p * 100) + '%'; }
 function fail(e) { $('#err').textContent = e.message || String(e); }
@@ -286,7 +288,7 @@ async function exportAs(fmt) {
 let squality = 'fast', scur = null, stick = null;
 document.querySelectorAll('#squal button').forEach((b) => b.onclick = () => { squality = b.dataset.q; document.querySelectorAll('#squal button').forEach((x) => x.classList.toggle('on', x === b)); });
 $('#sprompt').addEventListener('input', warm, { once: true });
-function sbusy(on) { $('#sprog').classList.toggle('on', on); $('#sgo').disabled = on; $('#serr').textContent = ''; clearInterval(stick); if (on) { const t0 = Date.now(); sbar(0); stick = setInterval(() => $('#ssecs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
+function sbusy(on) { $('#sprog').classList.toggle('on', on); $('#sgo').disabled = on; if (on) $('#serr').textContent = ''; clearInterval(stick); if (on) { const t0 = Date.now(); sbar(0); stick = setInterval(() => $('#ssecs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
 function sbar(p) { $('#sbarI').style.width = Math.round(p * 100) + '%'; }
 $('#sgo').onclick = async () => {
   const text = $('#sprompt').value.trim(); if (!text) return $('#sprompt').focus();
@@ -303,7 +305,7 @@ $('#sgo').onclick = async () => {
     const files = new Map();
     for (const name of info.files) { const p = parts[name] || []; if (!p.length || p.some((x) => x == null)) throw new Error('파일을 다 받지 못했습니다: ' + name);
       files.set(name, new Blob([Uint8Array.from(atob(p.join('')), (c) => c.charCodeAt(0))])); }
-    const rec = { id: Date.now(), title: spec?.title || text.slice(0, 60), files, thumb: 'icon-192.png', secs: info.secs, created: new Date().toISOString() };
+    const rec = { id: Date.now(), title: text.slice(0, 60), files, thumb: 'icon-192.png', secs: info.secs, created: new Date().toISOString() };
     await db('put', rec); openScene(rec);
   } catch (e) { $('#serr').textContent = e.message || String(e); } finally { sbusy(false); }
 };
