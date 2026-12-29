@@ -46,4 +46,43 @@ class DobjFov:
             print("DobjFov", type(e).__name__, str(e)[:200]); return (32.0,)
 
 
-NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov}
+class DobjPixalCond:
+    """Pixal3D 조건 (모양용 + 색용 한 번에). cams 가 비면 사진 1장(앞 카메라), 있으면 사진마다 카메라를 줘서 여러 장을 함께 되쏜다.
+    공식 노드를 모양용·색용으로 두 번 쓰면 안 쓰는 해상도까지 두 번씩 만들어 7초가 걸려서, 단계마다 필요한 것만 만든다.
+    cams: {"scale": 1.0, "views": [{"m": [16개, 카메라->세상(Z 위, 앞 카메라는 -Y 쪽)], "fov": 도}]} (사진 순서와 같음, 첫 장이 앞)"""
+    RETURN_TYPES = ("CONDITIONING",) * 4; RETURN_NAMES = ("shape+", "shape-", "tex+", "tex-"); FUNCTION = "run"; CATEGORY = "dobj"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"clip_vision_model": ("CLIP_VISION",), "shape_image": ("IMAGE",), "tex_image": ("IMAGE",), "fov": ("FLOAT", {"default": 32.0, "min": 1.0, "max": 170.0})},
+                "optional": {"cams": ("STRING", {"default": ""})}}
+
+    def run(self, clip_vision_model, shape_image, tex_image, fov, cams=""):
+        import json, math, torch, comfy.model_management as mm
+        from comfy_extras import nodes_trellis2 as nt
+        dev, off = mm.get_torch_device(), mm.intermediate_device()
+        hr_dev = dev if mm.get_total_memory(dev) > 40e9 else off  # 큰 GPU 면 사진 특징을 GPU 에 둔 채로 (CPU 로 옮겼다 되가져오기 생략)
+        c = json.loads(cams) if cams else None
+        if c:
+            T = torch.tensor([v["m"] for v in c["views"]], dtype=torch.float32).reshape(-1, 4, 4); ang = torch.tensor([math.radians(v["fov"]) for v in c["views"]])
+        else:
+            ang = torch.tensor([math.radians(fov)]); T = nt.build_proj_transform_matrix(0.5 / torch.tan(ang / 2), 1, "cpu")
+        n = T.shape[0]; ms = torch.tensor([float(c.get("scale", 1.0)) if c else 1.0])
+
+        def cond(img, tex):
+            e = nt._dino_encode_batch(clip_vision_model, img[:n], hr_dev, want_patches=True); lo, hi, comp = e["patches_512"], e["patches_1024"], e["composites"]
+            up = lambda f, size, to: nt._naf_upsample(clip_vision_model.naf, f, comp, size, (to, to), hr_dev, dev)
+            st = {"tex_1024": {"feature_map": hi, "feature_map_hr": up(hi, 1024, 1024), "image_resolution": 1024}} if tex else {
+                "ss": {"feature_map": lo, "feature_map_hr": None, "image_resolution": 512},
+                "shape_512": {"feature_map": lo, "feature_map_hr": up(lo, 512, 512), "image_resolution": 512},
+                "shape_1024": {"feature_map": hi, "feature_map_hr": up(hi, 1024, 512), "image_resolution": 1024}}
+            pack = {"stages": st, "transform_matrix": T, "camera_angle_x": ang, "mesh_scale": ms, "num_views": n, "patch_size": 16}
+            g5, g10 = (e[k].mean(dim=0, keepdim=True).to(off) for k in ("global_512", "global_1024"))
+            x = {"proj_feat_pack": pack}
+            if not tex:
+                x["trellis2_proj_feats"] = nt.compute_stage_proj_feats(pack, "ss", dense_grid_resolution=16, batch_size=1, device=dev)
+            return [[g5, dict(x, embeds=g10)]], [[torch.zeros_like(g5), dict(x, embeds=torch.zeros_like(g10))]]
+        return cond(shape_image, False) + cond(tex_image, True)
+
+
+NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond}
