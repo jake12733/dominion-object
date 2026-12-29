@@ -264,7 +264,7 @@ $('#to3d').onclick = async () => {
   if (!pick) return; busy(true, pick); const chunks = [], seen = []; let info = null;
   try {
     for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
-      if (o.type === 'stage') { if (!seen.includes(o.name)) seen.push(o.name); setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), Math.min(.88, .1 + .39 * (seen.length - 1 + (o.p ?? 0)))); }   // 단계가 지날수록 홀로그램이 모임
+      if (o.type === 'stage') { if (!seen.includes(o.name)) seen.push(o.name); setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), Math.min(.88, .1 + .16 * (seen.length - 1 + (o.p ?? .5)))); }   // 단계가 지날수록 홀로그램이 모임
       if (o.type === 'info') { info = o; setStage('받는 중', .9); }
       if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * (o.i + 1) / o.n); }
     }
