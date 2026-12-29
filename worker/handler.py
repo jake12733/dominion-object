@@ -59,11 +59,11 @@ QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12,
            # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
            "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float}
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float, "fov": float}
 # 사진 1장은 Pixal3D 로 (2026-12-30, 물건 8개로 정함). fill: 틈 메우기(20 이면 곰 한 마리에 관통 구멍 137개, 3 이하면 컵 입구까지 막음),
 # hard: 윤곽을 딱 자름(흐린 테두리가 귀 뒤 검은 얼룩이 됨), blur: 모양 만들 때만 사진을 뭉갬(털·천 무늬가 울퉁불퉁 새겨지지 않게)
 # ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음, padding: 조각 사이 여백
-PX = dict(fill=5, hard=0.9, blur=3, ao=False, padding=8)
+PX = dict(fill=5, hard=0.9, blur=3, ao=False, padding=8, fov=35)
 PX_FAST = dict(steps=(12, 12, 5, 6), hi=512)  # high 말고 나머지: 걸음 수를 줄이고 요철용 모양도 512 로 (A40 에서 57초 -> 41초, 눈에 띄는 차이 없음)
 
 
@@ -529,12 +529,10 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     if q.get("sign") in ("sdf", "solid"):  # udf 는 안팎 두 겹 껍질이 남아 얼룩이 짐: solid 는 한 겹으로 닫음 (ComfyUI 공식 TRELLIS.2 틀과 같음)
         i = wf["241"]["inputs"]; [i.pop(k) for k in [k for k in i if k.startswith("sign_mode.")]]; i["sign_mode"] = q["sign"]
         i.update({"sign_mode.qef": False, "sign_mode.fill": max(0.0, min(1000.0, q.get("fill", 20.0)))} if q["sign"] == "solid" else {"sign_mode.qef": True, "sign_mode.manifold": False})
-    if px:  # ComfyUI 공식 Pixal3D 틀과 같은 연결: MoGe 로 화각을 재고, 그 화각으로 사진을 되쏨
+    if px:  # ComfyUI 공식 Pixal3D 틀과 같은 연결. 화각은 고정값: 공식 틀이 쓰는 MoGe 는 가중치가 비상업 전용(CC BY-NC-SA 4.0)이라 못 씀
+        fov = extra["fov"] = max(15.0, min(75.0, q["fov"]))
         wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
-        wf["55"] = {"class_type": "LoadMoGeModel", "inputs": {"model_name": "moge_2_vitl_normal_fp16.safetensors"}}
-        wf["56"] = {"class_type": "MoGeInference", "inputs": {"moge_model": ["55", 0], "image": wf["299"]["inputs"]["image"], "resolution_level": 9, "fov_x_degrees": 0, "batch_size": 4, "force_projection": True, "apply_mask": True, "refine_steps": 3}}
-        wf["242"] = {"class_type": "MoGeGeometryToFOV", "inputs": {"moge_geometry": ["56", 0], "axis": "horizontal", "unit": "degrees"}}
-        wf["299"] = {"class_type": "Pixal3DConditioning", "inputs": dict(wf["299"]["inputs"], camera_angle_x=["242", 0])}
+        wf["299"] = {"class_type": "Pixal3DConditioning", "inputs": dict(wf["299"]["inputs"], camera_angle_x=fov)}
         if q["hard"]:
             wf["706"] = {"class_type": "ThresholdMask", "inputs": {"mask": wf["312"]["inputs"]["masks"], "value": min(0.99, q["hard"])}}; wf["312"]["inputs"]["masks"] = ["706", 0]
         if q["blur"]:  # 색 단계는 또렷한 사진으로 (뭉갠 사진을 쓰면 안 보이는 뒤쪽이 분홍·노랑으로 물듦)
@@ -573,14 +571,13 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         wf["210"]["inputs"].pop("normal_map", None); wf.pop("224", None)
     if extra is not None:  # 앞면 맞추기용: 배경 지운 앞 사진
         wf["700"] = {"class_type": "SaveImage", "inputs": {"images": ["312", 0], "filename_prefix": "dobj/crop"}}
-        if "242" in wf and q.get("paint", True):  # 사진 색 입히기용: 윤곽과 화각
+        if px and q.get("paint", True):  # 사진 색 입히기용: 윤곽
             c = wf["312"]["inputs"]  # ComfyUI 0.50 의 자르기 노드는 윤곽을 안 내보내서, 윤곽 그림을 같은 자리로 한 번 더 자름(값은 제곱이 됨)
             wf["701"] = {"class_type": "MaskToImage", "inputs": {"mask": c["masks"]}}
             wf["704"] = {"class_type": "ImageCropToMask", "inputs": dict(c, images=["701", 0])}
             wf["702"] = {"class_type": "SaveImage", "inputs": {"images": ["704", 0], "filename_prefix": "dobj/mask"}}
             wf["705"] = {"class_type": "ImageCropToMask", "inputs": dict(c, width=2048, height=2048)}  # 입힐 사진은 두 배로 또렷하게
             wf["700"]["inputs"]["images"] = ["705", 0]
-            wf["703"] = {"class_type": "PreviewAny", "inputs": {"source": ["242", 0]}}
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
         wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
     wf["322"]["inputs"]["filename_prefix"] = f"dobj/{name[:-4]}"
@@ -590,8 +587,8 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         else:
             if extra is not None and v.get("700", {}).get("images"):
                 extra["crop"] = view(v["700"]["images"][0])
-                if v.get("702", {}).get("images") and v.get("703", {}).get("text"):
-                    extra["mask"] = view(v["702"]["images"][0]); extra["fov"] = float(v["703"]["text"][0])
+                if v.get("702", {}).get("images"):
+                    extra["mask"] = view(v["702"]["images"][0])
             yield "glb", glb_jpeg(view(v["322"]["3d"][0]), q.get("jpeg", 88)), p
 
 
