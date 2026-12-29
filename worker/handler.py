@@ -2,7 +2,7 @@
 # 입력 {"mode":"warm"} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
 #      | {"mode":"scene","prompt":"...","quality":"fast|high"}
 # 결과는 /stream 으로 조각조각 보낸다(한 조각 1MB 제한, /run 결과 10MB 제한 때문)
-import runpod, json, time, os, io, sys, copy, base64, random, struct, uuid, shutil, subprocess, urllib.request
+import runpod, json, time, os, io, re, sys, copy, base64, random, struct, uuid, shutil, subprocess, urllib.request
 import websocket
 from PIL import Image
 
@@ -48,6 +48,9 @@ EXPAND = """You write prompts for an image generator. The image will be converte
 Rules: the whole object fully visible and centered, three-quarter view from slightly above, plain light grey seamless background, soft even studio lighting, no cast shadows, no text, no people unless asked, no ground plane or scenery, sharp details, realistic materials (say which), game asset style.
 Translate the user's request (it may be Korean) into English faithfully: keep the main subject and every part the user names, and when a Korean word has several meanings pick the one that fits a physical object (e.g. 사자 is a lion). Then add concrete visual details about shape, parts, materials and colors. Write English words only. Output ONLY the final prompt, one paragraph, under 90 words.
 User request: """
+TR = """Translate the Korean request below into short, literal English (one line, under 25 words). It describes ONE physical object to be made as a 3D model.
+Rules: keep every noun and modifier. When a Korean word has several meanings, choose the one that makes sense for a physical object or its shape (e.g. 말 조각상 = horse statue, 차 주전자 = teapot, 밤 모양 = chestnut-shaped, 다리 = legs of furniture). For Korean cultural items, write the romanized Korean name and a few English words saying what it is (e.g. 해태 = Haetae, a mythical Korean lion-like guardian). Use English letters only. Output ONLY the English line.
+Korean: """
 STAGES = {"192": "배경 지우는 중", "56": "모양 파악 중", "3": "뼈대 만드는 중", "18": "형태 만드는 중", "23": "세밀하게 다듬는 중",
           "12": "색 입히는 중", "241": "면 정리 중", "196": "펼치는 중", "147": "텍스처 굽는 중", "224": "요철 굽는 중", "322": "저장 중"}
 QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12, 12, 8, 8)),
@@ -166,10 +169,20 @@ def parts(kind, data, **extra):
         yield {"type": kind, "i": i, "n": n, "data": b[i * step:(i + 1) * step], **extra}
 
 
+def english(text, seed):
+    """한글이 있으면 먼저 짧게 직역한다. 4B 모델이 한 번에 늘려 쓰면 '말 조각상'을 사자로, '밤 모양'을 밤하늘로 읽는다
+    (시험 20개: 바로 늘리기 10개 맞음 -> 먼저 직역 16개 맞음, +1초)"""
+    if not re.search("[\uac00-\ud7a3]", text):
+        return text
+    out = llm(TR + text, seed, 80) or ""
+    en = re.sub("[\u3000-\u9fff\uac00-\ud7a3]+", "", next((l for l in out.splitlines() if l.strip()), "")).strip(" ,.")
+    return en or text
+
+
 def draw(text, n, seed):
     """글 -> 그림 n 장. (늘린 영어 글, [그림 bytes])"""
     wf = copy.deepcopy(WF["images"])
-    wf["90"]["inputs"]["prompt"] = EXPAND + text
+    wf["90"]["inputs"]["prompt"] = EXPAND + english(text, seed)
     wf["90"]["inputs"]["sampling_mode.seed"] = seed
     wf["57:3"]["inputs"]["seed"] = seed
     wf["57:13"]["inputs"]["batch_size"] = n
@@ -190,14 +203,28 @@ def images(inp):
         yield {"type": "image", "i": i, "jpg": base64.b64encode(jpeg(raw)).decode()}
 
 
-def build(name, quality, seed):
-    """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)"""
+def build(name, quality, seed, views=(), faces=None, front=2.0):
+    """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)
+    views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)"""
     q = QUALITY.get(quality, QUALITY["fast"])
     wf = copy.deepcopy(WF["model"])
     wf["122"]["inputs"]["image"] = name
     wf["94"]["inputs"]["target_resolution"] = q["res"]
     wf["241"]["inputs"]["resolution"] = q["remesh"]
-    wf["186"]["inputs"]["target_face_count"] = q["faces"]
+    wf["186"]["inputs"]["target_face_count"] = max(2000, min(int(faces or q["faces"]), 1_000_000))
+    pos = ["299", 0]
+    if views:  # 앞 사진을 더 믿는다 (평균에서 front 배)
+        wf["298"] = {"class_type": "ConditioningSetAreaStrength", "inputs": {"conditioning": pos, "strength": front}}
+        pos = ["298", 0]
+    for i, v in enumerate(views[:3]):  # 사진마다 배경 지우고 조건을 만들어 한 목록으로 묶으면, 매 걸음 모든 사진의 예측을 평균한다 (TRELLIS 다중 사진 multidiffusion)
+        a, b, c, d = (f"6{i}{j}" for j in range(4))
+        wf[a] = {"class_type": "LoadImage", "inputs": {"image": v}}
+        wf[b] = {"class_type": "RemoveBackground", "inputs": dict(wf["192"]["inputs"], image=[a, 0])}
+        wf[c] = {"class_type": "ImageCropToMask", "inputs": dict(wf["312"]["inputs"], images=[a, 0], masks=[b, 0])}
+        wf[d] = {"class_type": "Trellis2Conditioning", "inputs": dict(wf["299"]["inputs"], image=[c, 0])}
+        wf[f"6{i}4"] = {"class_type": "ConditioningCombine", "inputs": {"conditioning_1": pos, "conditioning_2": [d, 0]}}
+        pos = [f"6{i}4", 0]
+    wf["3"]["inputs"]["positive"] = wf["91"]["inputs"]["positive"] = pos
     wf["288"]["inputs"]["value"] = q["tex"]; wf["224"]["inputs"]["resolution"] = q["tex"]
     if os.path.exists(CU130):  # 요철(노멀맵)을 덜 뭉갠 고해상도 모양에서 굽는다: 자판 틈·이음새가 또렷해짐 (+1~4초)
         wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=q["res"], smooth_iters=2)}
@@ -216,8 +243,12 @@ def model(inp):
     raw = base64.b64decode(inp["image"].split(",")[-1])
     name = f"dobj_{uuid.uuid4().hex[:10]}.png"
     Image.open(io.BytesIO(raw)).convert("RGB").save(f"/comfyui/input/{name}")
+    views = []
+    for i, v in enumerate((inp.get("views") or [])[:3]):
+        views.append(f"{name[:-4]}_v{i}.png")
+        Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}")
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
-    for kind, v, p in build(name, inp.get("quality"), seed):
+    for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), float(inp.get("front", 2.0))):
         if kind == "stage":
             yield {"type": "stage", "name": v, "p": p}
         else:
@@ -256,9 +287,10 @@ def scene(inp):
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
     yield {"type": "stage", "name": "장면 설계 중"}
     sp = open(f"{ENGINE}/spec_prompt.md", encoding="utf-8").read().split("## 시스템 지시문", 1)[-1].strip()
+    en = english(text, seed); hint = f" (영어로: {en})" if en != text else ""  # 한글 낱말을 다른 뜻으로 읽는 일을 줄임
     spec = None
     for k in range(2):  # JSON 이 깨지면 한 번 더
-        out = llm(f"{sp}\n\n입력: {text}\n출력:", seed + k)
+        out = llm(f"{sp}\n\n입력: {text}{hint}\n출력:", seed + k)
         try:
             spec = json.loads(out[out.find("{"):out.rfind("}") + 1]); break
         except Exception:
@@ -292,7 +324,23 @@ def scene(inp):
     shutil.rmtree(d, ignore_errors=True)
 
 
+_T0, _NEW = os.path.getmtime(__file__), {}
+
+
 def handler(job):
+    """볼륨의 handler.py 가 바뀌었으면 새 코드로 처리한다 (FlashBoot 로 되살아난 워커는 옛 코드를 메모리에 들고 있어서)"""
+    m = os.path.getmtime(__file__)
+    if m != _T0:
+        if _NEW.get("m") != m:
+            ns = {"__name__": "dobj_new", "__file__": __file__}
+            exec(compile(open(__file__, encoding="utf-8").read(), __file__, "exec"), ns)
+            _NEW.update(m=m, h=ns["_run"])
+        yield from _NEW["h"](job)
+    else:
+        yield from _run(job)
+
+
+def _run(job):
     inp = job.get("input") or {}
     mode = inp.get("mode", "warm")
     try:
@@ -302,7 +350,7 @@ def handler(job):
             yield {"type": "stage", "name": "서버 켜는 중 (처음 한 번, 1분 안팎)"}
         ready()
         if mode == "warm":
-            yield {"type": "ready", "cu130": os.path.exists(CU130), **HOST}
+            yield {"type": "ready", "cu130": os.path.exists(CU130), "rev": int(os.path.getmtime(__file__)), **HOST}
         elif mode == "images":
             yield from images(inp)
         elif mode == "model":

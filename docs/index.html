@@ -72,6 +72,7 @@ textarea, input[type=text], input[type=password], input[type=number] { width:100
 textarea::placeholder, input::placeholder { color:var(--ink-3); }
 textarea:focus, input:focus { outline:none; border-color:rgba(245,226,168,.6); box-shadow:0 0 0 3px rgba(212,175,90,.12); }
 textarea { min-height:84px; resize:vertical; line-height:1.6; }
+select { font:inherit; font-size:14px; color:var(--ink); background:rgba(0,0,0,.45); border:1px solid rgba(212,175,90,.28); border-radius:999px; padding:9px 14px; } select option { background:#111; }
 .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0; }
 .row > .grow { flex:1; }
 .hint { color:var(--ink-2); font-size:13px; }
@@ -130,8 +131,8 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <textarea id="prompt" placeholder="무엇을 만들까요? 예: 늑대 룬이 새겨진 바이킹 도끼, 금 장식 보물 상자, 귀여운 고양이 화분"></textarea>
   <div class="row">
     <button class="main" id="go">그림 4장 만들기</button>
-    <label class="btn">사진으로 만들기<input id="photo" type="file" accept="image/*" hidden></label>
-    <span class="hint">그림을 고르면 3D로 바꿉니다</span>
+    <label class="btn">사진으로 만들기<input id="photo" type="file" accept="image/*" multiple hidden></label>
+    <span class="hint">그림을 고르면 3D로 바꿉니다 · 같은 물건을 앞·뒤·옆에서 찍은 사진을 최대 4장 한꺼번에 고르면 안 보이는 쪽도 본 대로 만듭니다</span>
   </div>
   <div id="prog"><span id="stage">준비 중</span> <span id="secs" class="hint"></span><div class="bar"><i id="barI"></i></div>
     <div class="row"><button id="cancel">취소</button></div></div>
@@ -140,13 +141,14 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
     <div id="en"></div>
     <div class="grid" id="grid"></div>
     <div class="row seg" id="qual"><button data-q="fast" class="on">빠르게 (약 30~60초)</button><button data-q="high">고품질 (약 1~1.5분)</button></div>
+    <div class="row"><select id="faces" title="면 수"><option value="">면 수: 기본 (15만·30만)</option><option value="10000">1만 (모바일 게임)</option><option value="50000">5만 (게임)</option><option value="300000">30만</option><option value="1000000">100만 (최대)</option></select><span class="hint">면을 줄여도 자잘한 요철은 노멀맵에 남습니다</span></div>
     <div class="row"><button class="main" id="to3d" disabled>이 그림으로 3D 만들기</button><button id="again">다른 그림 4장</button></div>
   </div>
   <div id="view" class="hide">
     <model-viewer id="mv" camera-controls auto-rotate shadow-intensity="1" exposure="1.05" environment-image="neutral" ar ar-modes="webxr scene-viewer quick-look" touch-action="pan-y"></model-viewer>
     <div class="row"><b id="title" class="grow"></b><span id="meta" class="hint"></span></div>
     <div class="row"><span class="hint">높이(m)</span><input id="h" type="number" min="0" step="0.05" placeholder="그대로" style="width:110px">
-      <button data-x="glb">GLB</button><button data-x="usdz">USDZ (아이폰)</button><button data-x="obj">OBJ (모양만)</button><button data-x="stl">STL (3D 프린트)</button></div>
+      <button data-x="glb">GLB</button><button data-x="fbx">FBX (게임 엔진)</button><button data-x="usdz">USDZ (아이폰)</button><button data-x="obj">OBJ (모양만)</button><button data-x="stl">STL (3D 프린트)</button></div>
   </div>
 </section>
 <section id="scene">
@@ -158,7 +160,9 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <div id="serr"></div>
   <div id="sview" class="hide"><iframe id="sframe" title="배경 보기" allow="fullscreen; xr-spatial-tracking" style="width:100%;height:min(78vh,640px);border:0;border-radius:16px;background:#000"></iframe></div>
 </section>
-<section id="lib"><p class="eyebrow">ARCHIVE<i>보관함</i></p><div class="lib" id="libList"></div><p class="hint" id="libEmpty">아직 만든 모델이 없습니다.</p></section>
+<section id="lib"><p class="eyebrow">ARCHIVE<i>보관함</i></p>
+  <div class="row"><button id="bk">백업 파일로 저장</button><label class="btn">백업 불러오기<input id="rs" type="file" accept=".dobj" hidden></label><span class="hint">다른 기기로 옮길 때: 여기서 저장한 파일을 그 기기 앱에서 불러오면 모델·배경이 그대로 들어갑니다</span></div>
+  <div class="lib" id="libList"></div><p class="hint" id="libEmpty">아직 만든 모델이 없습니다.</p></section>
 <section id="set">
   <p class="eyebrow">SETTINGS<i>서버 연결</i></p>
   <p class="hint">GPU 서버(RunPod 서버리스) 연결 정보입니다. 이 기기 안에만 저장됩니다.</p>
@@ -173,7 +177,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
 </main>
 <script>
 const $ = (s) => document.querySelector(s), API = 'https://api.runpod.ai/v2/';
-let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false;
+let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false, same = false, views = [];
 // 연결 링크(#e=..&k=..)로 들어오면 저장하고 주소에서 지운다
 { const h = new URLSearchParams(location.hash.slice(1)); if (h.get('e') && h.get('k')) { cfg = { endpoint: h.get('e'), key: h.get('k') }; localStorage.setItem('dobj.cfg', JSON.stringify(cfg)); history.replaceState(null, '', location.pathname); } }
 $('#ep').value = cfg.endpoint || ''; $('#key').value = cfg.key || '';
@@ -214,7 +218,7 @@ $('#prompt').addEventListener('input', warm, { once: true });
 
 async function makeImages() {
   const text = $('#prompt').value.trim(); if (!text) return $('#prompt').focus();
-  busy(true); $('#cands').classList.remove('hide'); $('#grid').innerHTML = ''; $('#en').textContent = ''; pick = null;
+  busy(true); $('#cands').classList.remove('hide'); $('#grid').innerHTML = ''; $('#en').textContent = ''; pick = null; same = false; views = [];
   const order = ['그림 그리는 중'];
   try {
     for await (const o of job({ mode: 'images', prompt: text, count: 4 })) {
@@ -224,25 +228,30 @@ async function makeImages() {
     }
   } catch (e) { fail(e); } finally { busy(false); }
 }
-function choose(im) { document.querySelectorAll('#grid img').forEach((x) => x.classList.toggle('sel', x === im)); pick = im.src; $('#to3d').disabled = false; }
+function choose(im) { const all = [...document.querySelectorAll('#grid img')]; all.forEach((x) => x.classList.toggle('sel', x === im)); pick = im.src; $('#to3d').disabled = false;
+  views = same ? all.filter((x) => x !== im).map((x) => x.src.split(',')[1]) : []; } // 같은 물건 사진 여러 장: 고른 것이 앞, 나머지는 뒤·옆
 $('#go').onclick = makeImages; $('#again').onclick = makeImages;
 document.querySelectorAll('#qual button').forEach((b) => b.onclick = () => { quality = b.dataset.q; document.querySelectorAll('#qual button').forEach((x) => x.classList.toggle('on', x === b)); });
 
 $('#photo').onchange = async (ev) => {
-  const f = ev.target.files[0]; if (!f) return; warm();
-  const bm = await createImageBitmap(f), k = Math.min(1, 1024 / Math.max(bm.width, bm.height));
-  const c = Object.assign(document.createElement('canvas'), { width: Math.round(bm.width * k), height: Math.round(bm.height * k) });
-  c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
-  $('#cands').classList.remove('hide'); $('#en').textContent = '사진: ' + f.name; $('#grid').innerHTML = '';
-  const im = new Image(); im.src = c.toDataURL('image/jpeg', .92); im.onclick = () => choose(im); $('#grid').append(im); choose(im);
-  if (!$('#prompt').value.trim()) $('#prompt').value = f.name.replace(/\.[^.]+$/, '');
+  const fl = [...ev.target.files].slice(0, 4); if (!fl.length) return; warm(); same = fl.length > 1;
+  $('#cands').classList.remove('hide'); $('#grid').innerHTML = '';
+  $('#en').textContent = same ? `사진 ${fl.length}장: 테두리 친 사진이 앞, 나머지는 같은 물건의 뒤·옆으로 씁니다 (시간 약 2배)` : '사진: ' + fl[0].name;
+  for (const f of fl) {
+    const bm = await createImageBitmap(f), k = Math.min(1, 1024 / Math.max(bm.width, bm.height));
+    const c = Object.assign(document.createElement('canvas'), { width: Math.round(bm.width * k), height: Math.round(bm.height * k) });
+    c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+    const im = new Image(); im.src = c.toDataURL('image/jpeg', .92); im.onclick = () => choose(im); $('#grid').append(im);
+  }
+  choose($('#grid img'));
+  if (!$('#prompt').value.trim()) $('#prompt').value = fl[0].name.replace(/\.[^.]+$/, '');
   ev.target.value = '';
 };
 
 $('#to3d').onclick = async () => {
   if (!pick) return; busy(true); const chunks = []; let info = null;
   try {
-    for await (const o of job({ mode: 'model', image: pick.split(',')[1], quality, pack: 'meshopt' })) {
+    for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
       if (o.type === 'stage') setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), null);
       if (o.type === 'info') { info = o; setStage('받는 중', .9); }
       if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * (o.i + 1) / o.n); }
@@ -275,7 +284,13 @@ async function exportAs(fmt) {
   if (h > 0) root.scale.setScalar(h / (box.max.y - box.min.y));
   box = new T.Box3().setFromObject(root); const c = box.getCenter(new T.Vector3());
   g.scene.position.sub(new T.Vector3(c.x, box.min.y, c.z).divideScalar(root.scale.x)); root.updateMatrixWorld(true);
+  // 서버가 줄여 보낸(meshopt 양자화) 정수 좌표를 보통 소수로 되돌려야 다른 형식이 깨지지 않는다
+  const get = ['getX', 'getY', 'getZ', 'getW'];
+  root.traverse((o) => { if (o.isMesh) for (const [k, a] of Object.entries(o.geometry.attributes)) if (a.normalized || !(a.array instanceof Float32Array) || a.isInterleavedBufferAttribute) {
+    const f = new Float32Array(a.count * a.itemSize); for (let i = 0; i < a.count; i++) for (let j = 0; j < a.itemSize; j++) f[i * a.itemSize + j] = a[get[j]](i);
+    o.geometry.setAttribute(k, new T.BufferAttribute(f, a.itemSize)); } });
   let data;
+  if (fmt === 'fbx') data = await new (await import(`https://esm.sh/@comfyorg/fbx-exporter-three@1.0.2?deps=three@${v}`)).FBXExporter().parseAsync(root, { preset: 'blender' }); // Y 위·미터 단위: 블렌더·유니티·언리얼 모두 제 크기로 읽음
   if (fmt === 'glb') data = await new (await import(`https://esm.sh/three@${v}/examples/jsm/exporters/GLTFExporter.js`)).GLTFExporter().parseAsync(root, { binary: true });
   if (fmt === 'usdz') data = await new (await import(`https://esm.sh/three@${v}/examples/jsm/exporters/USDZExporter.js`)).USDZExporter().parseAsync(root);
   if (fmt === 'obj') data = new (await import(`https://esm.sh/three@${v}/examples/jsm/exporters/OBJExporter.js`)).OBJExporter().parse(root);
@@ -331,6 +346,23 @@ function db(op, val) {
     r.onsuccess = () => { const st = r.result.transaction('models', op === 'all' || op === 'get' ? 'readonly' : 'readwrite').objectStore('models');
       const q = op === 'all' ? st.getAll() : op === 'del' ? st.delete(val) : op === 'get' ? st.get(val) : st.put(val); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }; r.onerror = () => rej(r.error); });
 }
+// 보관함 백업: 계정 없이 파일 하나로 다른 기기에 옮긴다. [머리 길이 4바이트][JSON][파일들]
+async function backup() {
+  const blobs = [], walk = (v) => v instanceof Blob ? { __b: blobs.push(v) - 1, t: v.type } : v instanceof Map ? { __m: [...v].map(([k, x]) => [k, walk(x)]) } : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+  const head = new TextEncoder().encode(JSON.stringify({ v: 1, items: walk(await db('all')), sizes: blobs.map((b) => b.size) }));
+  const n = new Uint8Array(4); new DataView(n.buffer).setUint32(0, head.length, true);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([n, head, ...blobs])); a.download = `dominion-보관함-${new Date().toISOString().slice(0, 10)}.dobj`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function restore(f) {
+  const n = new DataView(await f.slice(0, 4).arrayBuffer()).getUint32(0, true), h = JSON.parse(await f.slice(4, 4 + n).text());
+  let o = 4 + n; const blobs = h.sizes.map((s) => f.slice(o, o += s));
+  const walk = (v) => !v || typeof v !== 'object' ? v : Array.isArray(v) ? v.map(walk) : '__b' in v ? new Blob([blobs[v.__b]], { type: v.t }) : '__m' in v ? new Map(v.__m.map(([k, x]) => [k, walk(x)])) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+  const items = walk(h.items); for (const r of items) await db('put', r);
+  showLib(); return items.length;
+}
+$('#bk').onclick = () => backup().catch((e) => alert('백업하지 못했습니다: ' + e.message));
+$('#rs').onchange = async (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) try { alert(`${await restore(f)}개를 불러왔습니다`); } catch (e) { alert('백업 파일을 읽지 못했습니다: ' + e.message); } };
 async function showLib() {
   const all = (await db('all')).sort((a, b) => b.id - a.id); $('#libEmpty').classList.toggle('hide', all.length > 0); $('#libList').innerHTML = '';
   for (const m of all) { const d = document.createElement('div'); d.innerHTML = `<img alt=""><p></p>`; d.querySelector('img').src = m.thumb; d.querySelector('p').textContent = m.title;

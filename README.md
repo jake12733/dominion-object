@@ -10,9 +10,11 @@
 ## 흐름
 
 1. 글 입력 → AI 가 3D 에 맞는 그림 설명으로 다듬음(Qwen3-4B) → 그림 4장(Z-Image-Turbo)
-2. 마음에 드는 그림 고르기 (또는 내 사진 올리기)
+2. 마음에 드는 그림 고르기 (또는 내 사진 올리기. 같은 물건을 앞·뒤·옆에서 찍은 사진을 최대 4장 한꺼번에 고르면 안 보이는 쪽도 본 대로 만듦)
 3. 3D 변환(TRELLIS.2): 배경 지우기 → 형태 → 세밀화 → 색 → 면 정리(UDF 리메시) → UV → 텍스처·노멀·AO 굽기
-4. 앱에서 돌려 보기, AR, 높이(m) 맞춰 GLB·USDZ·OBJ·STL 내려받기, 보관함 저장
+4. 앱에서 돌려 보기, AR, 높이(m) 맞춰 GLB·FBX·USDZ·OBJ·STL 내려받기, 보관함 저장
+5. 면 수 고르기: 기본(빠르게 15만·고품질 30만) / 1만(모바일 게임) / 5만 / 30만 / 100만. 줄여도 자잘한 요철은 노멀맵에 남음
+6. 보관함 [백업 파일로 저장]·[백업 불러오기]: 계정 없이 파일 하나(.dobj)로 모델·배경을 다른 기기에 옮김
 
 배경([배경] 탭):
 
@@ -50,7 +52,8 @@
   - `custom_nodes/dobj_fix.py`: cu130 에서 Qwen 글 생성이 cuDNN 오류로 멈추는 것 피하기(SDPA 에서 cuDNN 빼기)
   - `handler.py`: `warm` / `images` / `model` / `scene` 모드. 결과는 `/stream` 으로 1MB 이하 조각으로 보냄(10MB 한도 회피), GLB 텍스처는 JPEG 로 줄임
   - `workflows.json`: ComfyUI 공식 템플릿(TRELLIS.2, Z-Image-Turbo)을 API 형식으로 바꾼 것
-- `tools/post.py`: PC 의 Blender 로 실제 크기·바닥 원점·LOD·GLB/FBX/OBJ/STL 뽑기
+- `tools/dobj.mjs`: 명령줄·다른 프로그램용 입구(Node 18+, 설치 없음). `DOBJ_KEY` 를 정하고 `node tools/dobj.mjs "보물 상자" -o chest.glb`, 사진은 `--image 앞.jpg --views 뒤.jpg,옆.jpg`, 배경은 `--scene "바닷가 마을" -o 폴더`, 옵션 `-q high`·`--faces 10000`
+- `tools/post.py`: (선택) PC 의 Blender 로 LOD 뽑기. 앱만으로도 GLB/FBX/OBJ/STL/USDZ 를 내려받음
 
 ## 모델과 라이선스 (상업 사용 가능 여부)
 
@@ -60,9 +63,10 @@
 | DINOv3 ViT-L (Meta) | TRELLIS.2 의 그림 이해 | DINOv3 License (상업 사용 허용, 가중치 재배포 시 라이선스 동봉) |
 | Z-Image-Turbo (Tongyi-MAI) | 글 → 그림 | Apache-2.0 |
 | Qwen3-4B | 설명 다듬기 | Apache-2.0 |
-| BiRefNet | 배경 지우기 | 가중치 MIT. 학습 데이터(DIS5K)는 비상업 조건이라 상업 출시 전 검토 필요 |
+| BiRefNet (Comfy-Org 재포장, 원본 ZhengPeng7/BiRefNet) | 배경 지우기 | 코드·가중치 MIT. 저자가 "공개 가중치는 상업 사용 가능, 학습 데이터 조건을 따로 지킬 필요 없음"이라고 밝힘(README, 이슈 #316). 출처 고지 유지 |
 | ComfyUI | 실행 엔진 | GPL-3.0 (서버에서만 실행, 앱에 포함 안 함) |
 | model-viewer / three.js | 앱의 3D 보기·내보내기 | Apache-2.0 / MIT |
+| @comfyorg/fbx-exporter-three 1.0.2 (+fflate) | 앱의 FBX 내보내기 | MIT |
 | three-gpu-pathtracer, three-mesh-bvh | 배경 사진 렌더 | MIT |
 | meshoptimizer (gltfpack) | GLB 줄이기(서버) / 풀기(앱) | MIT |
 | numba, llvmlite | UV 묶기 빠르게 | BSD-2 |
