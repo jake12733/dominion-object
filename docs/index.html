@@ -87,7 +87,7 @@ a { color:var(--gold-hi); }
 .reveal { position:relative; --h:min(70vh,540px); } #sview.reveal { --h:min(78vh,640px); }
 .reveal > model-viewer, .reveal > iframe { animation:holoIn 1.4s cubic-bezier(.3,.7,.2,1) both; }
 .reveal::after { content:""; position:absolute; left:0; right:0; height:2px; pointer-events:none; background:linear-gradient(90deg,transparent,#7fe8ff 20%,#f5e2a8 50%,#7fe8ff 80%,transparent); box-shadow:0 0 18px 3px rgba(127,232,255,.55); animation:holoLine 1.4s cubic-bezier(.3,.7,.2,1) both; }
-@keyframes holoIn { from { clip-path:inset(100% 0 0 0); filter:brightness(1.7) saturate(.3) hue-rotate(150deg); } 70% { filter:brightness(1.2) saturate(.8) hue-rotate(30deg); } to { clip-path:inset(0); filter:none; } }
+@keyframes holoIn { from { clip-path:inset(100% 0 0 0); filter:brightness(1.6) saturate(.4); } 70% { filter:brightness(1.12) saturate(.9); } to { clip-path:inset(0); filter:none; } }
 @keyframes holoLine { from { top:var(--h); opacity:1; } 90% { opacity:1; } to { top:0; opacity:0; } }
 @media (prefers-reduced-motion:reduce) { .reveal > model-viewer, .reveal > iframe, .reveal::after { animation:none; } }
 .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin:12px 0; }
@@ -261,10 +261,10 @@ $('#photo').onchange = async (ev) => {
 };
 
 $('#to3d').onclick = async () => {
-  if (!pick) return; busy(true, pick); const chunks = []; let info = null;
+  if (!pick) return; busy(true, pick); const chunks = [], seen = []; let info = null;
   try {
     for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
-      if (o.type === 'stage') setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), null);
+      if (o.type === 'stage') { if (!seen.includes(o.name)) seen.push(o.name); setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), Math.min(.88, .1 + .39 * (seen.length - 1 + (o.p ?? 0)))); }   // 단계가 지날수록 홀로그램이 모임
       if (o.type === 'info') { info = o; setStage('받는 중', .9); }
       if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * (o.i + 1) / o.n); }
     }
