@@ -283,7 +283,10 @@ def scene(inp):
         raise RuntimeError("배경 엔진이 아직 서버에 없습니다")
     if ENGINE not in sys.path:
         sys.path.insert(0, ENGINE)
-    import compose
+    import importlib, compose
+    m = max(os.path.getmtime(f"{ENGINE}/{f}") for f in ("compose.py", "library.json"))
+    if getattr(compose, "_m", 0) != m:  # 볼륨의 장면 엔진·자산 목록이 바뀌면 다시 읽는다 (켜져 있던 워커도 새 것을 씀)
+        compose = importlib.reload(compose); compose._m = m
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
     yield {"type": "stage", "name": "장면 설계 중"}
     sp = open(f"{ENGINE}/spec_prompt.md", encoding="utf-8").read().split("## 시스템 지시문", 1)[-1].strip()

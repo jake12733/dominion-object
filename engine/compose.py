@@ -13,7 +13,7 @@
 import json, math, os, re, sys, time
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, distance_transform_edt
 from scipy.spatial import cKDTree
 
 VERSION = 1
@@ -480,7 +480,7 @@ def compose(spec, out_dir, seed=None):
         else:
             text = o.get("make") or a or "object"; s0 = float(o.get("size") or 2.0); size = [s0, s0, s0]
             oid = slug(text, k); src = f"objects/{oid}.glb"; a = None
-        at = o.get("at", "any"); bridge = at == "river" and "river" in aux; pier = a == "pier" and W is not None and at in ("shore", "any")
+        at = o.get("at", "any"); bridge = at == "river" and "river" in aux and "bridge" in (a or o.get("make") or "").lower(); pier = a == "pier" and W is not None and at in ("shore", "any")
         if bridge:            # 강 위 다리: 강 가운데 선에서 가운데와 가까운 점, 다리 길이 방향(x)이 강을 가로지름
             rl = aux["river"]; i = int(np.argmin(np.hypot(rl[:, 0] - float(o.get("dx", 0)), rl[:, 1])))
             tv = rl[min(i + 2, len(rl) - 1)] - rl[max(i - 2, 0)]; tv = tv / np.linalg.norm(tv); nr = np.array([-tv[1], tv[0]])
@@ -494,6 +494,10 @@ def compose(spec, out_dir, seed=None):
                 gz_, gx_ = np.gradient(F.Y, S / (F.n - 1)); ux, uz = -float(bil(gx_, S, x, z)), -float(bil(gz_, S, x, z)); ul = math.hypot(ux, uz) or 1.0
                 ux, uz = ux / ul, uz / ul; x += ux * (size[2] / 2 - 2); z += uz * (size[2] / 2 - 2); rot0 = math.degrees(math.atan2(ux, uz))
         r = max(size[0], size[2]) / 2
+        if W is not None and not bridge and not pier and at != "sea" and (F.Y < W + 0.3).any():   # 물에 걸치면 가장 가까운 마른 평지로 (오두막이 강에 빠지던 것)
+            dw = distance_transform_edt(F.Y >= W + 0.3) * (S / (F.n - 1))
+            if float(bil(dw, S, x, z)) < r + 1 and (ok := (dw > r + 1.5) & (F.NY > 0.9)).any():
+                i = int(np.argmin(np.where(ok, np.hypot(X - x, Z - z), np.inf))); x, z = float(X.ravel()[i]), float(Z.ravel()[i])
         ring = [(x + r * math.cos(q), z + r * math.sin(q)) for q in np.linspace(0, 2 * math.pi, 9)[:-1]] + [(x, z)]
         gy = min(float(F.at(px, pz)) for px, pz in ring)
         on_water = W is not None and at == "sea"
