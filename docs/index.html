@@ -187,7 +187,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
 <script src="holo.js"></script>
 <script>
 const $ = (s) => document.querySelector(s), API = 'https://api.runpod.ai/v2/';
-let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false, same = false, views = [];
+let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false, same = false, views = [], f35 = [];
 // 연결 링크(#e=..&k=.., Dominion 받기·폰 QR)로 들어오면 저장하고 주소에서 지운다.
 // 아이폰 Safari 는 홈 화면 앱과 저장소가 따로라, 매니페스트를 빼고 주소를 남겨 홈 화면에 추가할 때 연결이 든 지금 주소가 시작 주소가 되게 함. shortcut: 실제 아이폰 미확인, 안 되면 홈 화면 앱 설정에서 한 번 넣기
 { const h = new URLSearchParams(location.hash.slice(1)); if (h.get('e') && h.get('k')) { cfg = { endpoint: h.get('e'), key: h.get('k') }; localStorage.setItem('dobj.cfg', JSON.stringify(cfg)); if (/iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone) $('link[rel=manifest]').remove(); else history.replaceState(null, '', location.pathname); } }
@@ -241,19 +241,34 @@ async function makeImages() {
   } catch (e) { fail(e); } finally { busy(false); }
 }
 function choose(im) { const all = [...document.querySelectorAll('#grid img')]; all.forEach((x) => x.classList.toggle('sel', x === im)); pick = im.src; $('#to3d').disabled = false;
-  views = same ? all.filter((x) => x !== im).map((x) => x.src.split(',')[1]) : []; } // 같은 물건 사진 여러 장: 고른 것이 앞, 나머지는 뒤·옆
+  views = same ? all.filter((x) => x !== im).map((x) => x.src.split(',')[1]) : []; f35 = [im, ...(same ? all.filter((x) => x !== im) : [])].map((x) => x.f35 || 0); } // 같은 물건 사진 여러 장: 고른 것이 앞, 나머지는 뒤·옆
 $('#go').onclick = makeImages; $('#again').onclick = makeImages;
 document.querySelectorAll('#qual button').forEach((b) => b.onclick = () => { quality = b.dataset.q; document.querySelectorAll('#qual button').forEach((x) => x.classList.toggle('on', x === b)); });
 
+// 사진(Blob) → 긴 변 max 의 JPEG 주소
+async function shrink(blob, max) {
+  const bm = await createImageBitmap(blob), k = Math.min(1, max / Math.max(bm.width, bm.height)), c = Object.assign(document.createElement('canvas'), { width: Math.round(bm.width * k), height: Math.round(bm.height * k) }), x = c.getContext('2d');
+  x.imageSmoothingQuality = 'high'; x.drawImage(bm, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .92);
+}
+// 사진 파일에 적힌 렌즈(EXIF 35mm 환산 초점거리 mm). 없거나 디지털 줌이면 0: 서버가 사진만 보고 화각을 어림함
+async function lens35(blob) {
+  try {
+    const v = new DataView(await blob.slice(0, 131072).arrayBuffer());
+    for (let i = 2; v.getUint8(i) === 255; i += 2 + v.getUint16(i + 2)) if (v.getUint16(i) === 0xFFE1 && v.getUint32(i + 4) === 0x45786966) {
+      const t = i + 10, le = v.getUint16(t) === 0x4949, u16 = (o) => v.getUint16(o, le), u32 = (o) => v.getUint32(o, le);
+      const at = (d, id) => { for (let k = 0; k < u16(d); k++) if (u16(d + 2 + k * 12) === id) return d + 10 + k * 12; return 0; };
+      const e = at(t + u32(t + 4), 0x8769), d = e && t + u32(e), f = d && at(d, 0xA405), z = d && at(d, 0xA404), r = z && t + u32(z);
+      return f && !(r && u32(r) > u32(r + 4) * 1.05) ? u16(f) : 0;
+    }
+  } catch { } // 사진 정보가 없거나 깨짐
+  return 0;
+}
 $('#photo').onchange = async (ev) => {
   const fl = [...ev.target.files].slice(0, 4); if (!fl.length) return; warm(); same = fl.length > 1;
   $('#cands').classList.remove('hide'); $('#grid').innerHTML = '';
-  $('#en').textContent = same ? `사진 ${fl.length}장: 테두리 친 사진이 앞, 나머지는 같은 물건의 뒤·옆으로 씁니다 (시간 약 2배)` : '사진: ' + fl[0].name;
-  for (const f of fl) {
-    const bm = await createImageBitmap(f), k = Math.min(1, 1024 / Math.max(bm.width, bm.height));
-    const c = Object.assign(document.createElement('canvas'), { width: Math.round(bm.width * k), height: Math.round(bm.height * k) });
-    c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
-    const im = new Image(); im.src = c.toDataURL('image/jpeg', .92); im.onclick = () => choose(im); $('#grid').append(im);
+  $('#en').textContent = same ? `사진 ${fl.length}장: 테두리 친 사진이 앞, 나머지는 같은 물건의 뒤·옆으로 씁니다` : '사진: ' + fl[0].name;
+  for (const f of fl) { // 2048: 물건이 사진의 절반만 차지해도 글씨·결이 살아남음 (1024 와 만드는 시간은 같음)
+    const im = new Image(); im.src = await shrink(f, 2048); im.f35 = await lens35(f); im.onclick = () => choose(im); $('#grid').append(im);
   }
   choose($('#grid img'));
   if (!$('#prompt').value.trim()) $('#prompt').value = fl[0].name.replace(/\.[^.]+$/, '');
@@ -263,14 +278,14 @@ $('#photo').onchange = async (ev) => {
 $('#to3d').onclick = async () => {
   if (!pick) return; busy(true, pick); const chunks = [], seen = []; let info = null;
   try {
-    for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
+    for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, f35, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
       if (o.type === 'stage') { if (!seen.includes(o.name)) seen.push(o.name); setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), Math.min(.88, .1 + .16 * (seen.length - 1 + (o.p ?? .5)))); }   // 단계가 지날수록 홀로그램이 모임
       if (o.type === 'info') { info = o; setStage('받는 중', .9); }
       if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * (o.i + 1) / o.n); }
     }
     if (!info || chunks.filter(Boolean).length !== info.parts) throw new Error('모델을 다 받지 못했습니다. 다시 시도해 주세요');
     const bin = Uint8Array.from(atob(chunks.join('')), (c) => c.charCodeAt(0));
-    const rec = { id: Date.now(), title: $('#prompt').value.trim().slice(0, 60) || '모델', glb: new Blob([bin], { type: 'model/gltf-binary' }), thumb: pick, secs: info.secs, quality, created: new Date().toISOString() };
+    const rec = { id: Date.now(), title: $('#prompt').value.trim().slice(0, 60) || '모델', glb: new Blob([bin], { type: 'model/gltf-binary' }), thumb: await shrink(await (await fetch(pick)).blob(), 512), secs: info.secs, quality, created: new Date().toISOString() };
     await db('put', rec); open(rec);
   } catch (e) { fail(e); } finally { busy(false); }
 };

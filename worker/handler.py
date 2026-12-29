@@ -513,9 +513,10 @@ def engine_of(quality, tune, views):
     return "pixal" if (tune or {}).get("engine") != "trellis" and all(map(os.path.exists, (PIXAL_MV, DA3_MV) if views else (PIXAL,))) else "trellis"
 
 
-def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None):
+def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None, f35=()):
     """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)
-    views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)"""
+    views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)
+    f35: 사진마다 파일에 적힌 렌즈(35mm 환산 mm, 모르면 0)"""
     q = dict(QUALITY.get(quality, QUALITY["fast"])); px = engine_of(quality, tune, views) == "pixal"
     if px:
         q.update(PX, **({} if quality == "high" else PX_FAST))
@@ -538,7 +539,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         fov = max(15.0, min(75.0, q["fov"])) if q.get("fov") else 32.0; mask = wf["312"]["inputs"]["masks"]
         if not q.get("fov") and os.path.exists(DA3):
             wf["55"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3), "weight_dtype": "fp32"}}
-            wf["242"] = {"class_type": "DobjFov", "inputs": {"da3_model": ["55", 0], "image": ["122", 0], "mask": mask, "pad_factor": wf["312"]["inputs"]["pad_factor"]}}
+            wf["242"] = {"class_type": "DobjFov", "inputs": {"da3_model": ["55", 0], "image": ["122", 0], "mask": mask, "pad_factor": wf["312"]["inputs"]["pad_factor"], "f35": f35[0] if f35 else 0.0}}
             fov = ["242", 0]
         if q["hard"]:
             wf["706"] = {"class_type": "ThresholdMask", "inputs": {"mask": mask, "value": min(0.99, q["hard"])}}; wf["312"]["inputs"]["masks"] = ["706", 0]
@@ -548,7 +549,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
             for i, v in enumerate(views[:3]):
                 wf[f"6{i}0"] = {"class_type": "LoadImage", "inputs": {"image": v}}; wf[f"6{i}1"] = {"class_type": "RemoveBackground", "inputs": dict(wf["192"]["inputs"], image=[f"6{i}0", 0])}
                 if isinstance(fov, list):
-                    wf[f"6{i}2"] = {"class_type": "DobjFov", "inputs": dict(wf["242"]["inputs"], image=[f"6{i}0", 0], mask=[f"6{i}1", 0])}
+                    wf[f"6{i}2"] = {"class_type": "DobjFov", "inputs": dict(wf["242"]["inputs"], image=[f"6{i}0", 0], mask=[f"6{i}1", 0], f35=f35[i + 1] if len(f35) > i + 1 else 0.0)}
                 vi.update({f"image{i + 2}": [f"6{i}0", 0], f"mask{i + 2}": [f"6{i}1", 0], f"fov{i + 2}": [f"6{i}2", 0] if isinstance(fov, list) else fov})
             wf["709"] = {"class_type": "DobjViews", "inputs": vi}; pic, cams = ["709", 0], ["709", 1]
             wf["710"] = {"class_type": "PreviewAny", "inputs": {"source": ["709", 2]}}
@@ -624,10 +625,11 @@ def model(inp):
     for i, v in enumerate((inp.get("views") or [])[:3]):
         views.append(f"{name[:-4]}_v{i}.png")
         Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}")
+    f35 = [float(x) if isinstance(x, (int, float)) and 8 <= x <= 600 else 0.0 for x in inp["f35"][:4]] if isinstance(inp.get("f35"), list) else []
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
     tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else None
     want = bool(inp.get("orient")) or inp.get("quality") == "pro"; px = engine_of(inp.get("quality"), tune, views) == "pixal"; extra = {} if want or px else None
-    for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), float(inp.get("front", 2.0)), tune, extra):
+    for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), float(inp.get("front", 2.0)), tune, extra, f35):
         if kind == "stage":
             yield {"type": "stage", "name": v, "p": p}
         else:

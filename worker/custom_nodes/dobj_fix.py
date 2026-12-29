@@ -17,14 +17,15 @@ if _n > 0:
 class DobjFov:
     """사진 1장에서 물건을 자른 부분의 화각(도). Depth Anything 3 Small(Apache-2.0)이 추정한 카메라를 쓴다.
     전체 사진과 자른 자리(배경 포함)에서 한 번씩 재서 기하평균 (물건 7개에서 MoGe 와 25% 안쪽으로 맞음).
+    f35: 사진 파일(EXIF)에 적힌 렌즈(35mm 환산 초점거리). 있으면 그걸로 셈한 화각을 쓴다 (실제 사진 14장에서 추정은 참값의 0.74~1.19배)
     공식 Pixal3D 틀이 쓰는 MoGe 2·3 은 가중치가 비상업 전용(CC BY-NC-SA 4.0)이라 쓰지 않는다"""
     RETURN_TYPES = ("FLOAT",); FUNCTION = "run"; CATEGORY = "dobj"
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"da3_model": ("DA3_MODEL",), "image": ("IMAGE",), "mask": ("MASK",), "pad_factor": ("FLOAT", {"default": 1.1})}}
+        return {"required": {"da3_model": ("DA3_MODEL",), "image": ("IMAGE",), "mask": ("MASK",), "pad_factor": ("FLOAT", {"default": 1.1})}, "optional": {"f35": ("FLOAT", {"default": 0.0})}}
 
-    def run(self, da3_model, image, mask, pad_factor):
+    def run(self, da3_model, image, mask, pad_factor, f35=0.0):
         import math, torch, comfy.utils
         from comfy_extras.nodes_depth_anything_3 import DA3Inference
         im = image[:1, ..., :3].float().cpu(); H, W = im.shape[1:3]
@@ -41,6 +42,10 @@ class DobjFov:
                 K = DA3Inference._execute_multiview(da3_model, v.repeat(2, 1, 1, 1), 504, "upper_bound_resize", "first", "cam_dec").args[0]["intrinsics"][0, 0]
                 return float(K[0, 2] / K[0, 0])
             fov = math.degrees(2 * math.atan(math.sqrt(tan(im) * side / W * tan(crop))))
+            if f35 > 0:  # 대각선 43.27mm 기준, 4:3 센서에서 16:9·정사각으로 잘린 사진도 맞게. 추정과 1.5배 넘게 다르면 나중에 잘라 낸 사진으로 보고 안 믿음
+                lens = math.degrees(2 * math.atan(side / 2 / (f35 / 43.27 * max(max(W, H) * 5 / 4, min(W, H) * 5 / 3))))
+                if 2 / 3 < fov / lens < 1.5:
+                    return (max(8.0, min(80.0, lens)),)
             return (max(18.0, min(60.0, fov)) if math.isfinite(fov) else 32.0,)
         except Exception as e:  # 못 재면 흔한 값으로 계속 만든다
             print("DobjFov", type(e).__name__, str(e)[:200]); return (32.0,)
@@ -165,16 +170,14 @@ class Views:
         """DA3 에 한 번 묻고 (R, p, s, f) 로. 말이 안 되는 답이면 None"""
         import numpy as np, torch
         ims = [s.shoot(ids[a], look[a], t[a], 768)[:3].movedim(0, -1) for a in order]; E, tn = s.ask(torch.stack([x.flip(1) for x in ims] if flip else ims), res); n = len(ids); R, T, tt = [None] * n, [None] * n, [None] * n; M = np.diag([-1.0, 1, 1]) if flip else np.eye(3)
-        if not (np.isfinite(E).all() and np.isfinite(tn).all()):
-            return None
         for a, e, k in zip(order, E, tn):
             R[a], T[a], tt[a] = M @ e[:3, :3] @ M, M @ e[:3, 3], k
         P = [np.eye(3) - np.outer(r[2], r[2]) for r in R]; c = np.linalg.lstsq(sum(P), sum(p @ (-r.T @ x) for p, r, x in zip(P, R, T)), rcond=None)[0]; out = []  # 모든 카메라의 가운데 선이 가장 가까이 모이는 점
         for a, i in enumerate(ids):
-            q = R[a] @ c + T[a]
-            if q[2] <= 0:  # 물건이 카메라 뒤에 있음 (다른 물건 사진이 섞이면 가끔)
+            q = R[a] @ c + T[a]; z = q[2]; q = look[a].T @ np.array([q[0] / tt[a] * t[a], q[1] / tt[a] * t[a], q[2]]) * tt[a] / t[a]
+            if min(z, q[2]) <= 0:  # 물건이 카메라 뒤에 있음 (다른 물건 사진이 섞이면 가끔)
                 return None
-            q = look[a].T @ np.array([q[0] / tt[a] * t[a], q[1] / tt[a] * t[a], q[2]]) * tt[a] / t[a]; out.append([look[a].T @ R[a], q[:2] / q[2] * s.f[i] + s.wh[i], q[2] / s.f[i], s.f[i]])  # 화각은 DA3 값(늘 약 40도) 대신 우리 값으로, 보이는 크기는 그대로
+            out.append([look[a].T @ R[a], q[:2] / q[2] * s.f[i] + s.wh[i], q[2] / s.f[i], s.f[i]])  # 화각은 DA3 값(늘 약 40도) 대신 우리 값으로, 보이는 크기는 그대로
         R0, s0 = out[0][0], out[0][2]
         return [[r @ R0.T, p, z / s0, f] for r, p, z, f in out]
 
@@ -273,7 +276,7 @@ class DobjViews:
         return {"required": {"da3_model": ("DA3_MODEL",), "image1": ("IMAGE",), "mask1": ("MASK",), "image2": ("IMAGE",), "mask2": ("MASK",)}, "optional": o}
 
     def run(self, da3_model, **kw):
-        import itertools, json, math, time, torch, torch.nn.functional as F, comfy.model_management as mm
+        import itertools, json, math, time, numpy as np, torch, torch.nn.functional as F, comfy.model_management as mm
         from comfy_extras.nodes_depth_anything_3 import DA3Inference
         t0 = time.time(); pics, foc = [], []
         for i in range(1, 5):
@@ -295,7 +298,11 @@ class DobjViews:
         v = Views(pics, foc, ask); n = len(pics); info = []; best = None
         for size in range(n, 1, -1):  # 다 맞으면 다 쓰고, 아니면 한 장씩 뺀 묶음 중 가장 잘 맞는 것
             for sub in itertools.combinations(range(1, n), size - 1):
-                sub = [0, *sub]; cs, gap = v.solve(sub)
+                sub = [0, *sub]
+                try:
+                    cs, gap = v.solve(sub)
+                except (ValueError, np.linalg.LinAlgError) as e:  # 계산이 터짐(NaN 등) = 카메라를 못 찾음. 사진을 줄여 계속 만든다
+                    print("DobjViews", sub, type(e).__name__, str(e)[:120]); cs = None
                 if not cs:
                     info.append({"ids": sub, "gap": 1.0, "cover": [0.0], "cams": []}); continue
                 pic, cams, cover = v.shots(sub, cs); info.append({"ids": sub, "gap": round(gap, 5), "cover": [round(c, 3) for c in cover], "cams": [[[round(float(x), 6) for x in c[0].reshape(-1)], [round(float(x), 2) for x in c[1]], round(c[2], 6), round(c[3], 2)] for c in cs]})
@@ -308,6 +315,6 @@ class DobjViews:
         return best[2], json.dumps({"scale": 1.0, "views": best[3]}) if best[3] else "", json.dumps({"used": best[1], "tries": info, "fov": [round(math.degrees(2 * math.atan(w.max() / f)), 1) for w, f in zip(v.wh, v.f)], "secs": round(time.time() - t0, 2)})
 
 
-GAP = .008  # 윤곽 어긋남이 이보다 크면 다른 물건이거나 카메라를 못 찾은 것
-COVER = .9  # 모든 윤곽을 만족하는 덩어리가 어느 사진의 윤곽을 이만큼도 못 채우면 다른 물건 (합성 시험: 같은 물건 .93~1, 섞인 사진 대개 0~.86)
+GAP = .005  # 윤곽 어긋남이 이보다 크면 다른 물건이거나 카메라를 못 찾은 것
+COVER = .9  # 모든 윤곽을 만족하는 덩어리가 어느 사진의 윤곽을 이만큼도 못 채우면 다른 물건 (시험: 같은 물건 30묶음 .91~1, 한 번만 .85 · 섞인 사진 15묶음 0~.86, 두 번은 .95·.97 로 통과)
 NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond, "DobjViews": DobjViews}

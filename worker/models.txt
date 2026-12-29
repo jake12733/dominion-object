@@ -3,6 +3,9 @@ diffusion_models/z_image_turbo_bf16.safetensors
 vae/ae.safetensors
 background_removal/birefnet.safetensors
 clip_vision/dino_v3_L_naf_fp32.safetensors
-diffusion_models/trellis_2_bf16.safetensors
+diffusion_models/pixal3d_int8_convrot.safetensors
+diffusion_models/pixal3d_multiview_int8_convrot.safetensors
+geometry_estimation/depth_anything_3_small.safetensors
+geometry_estimation/depth_anything_3_base.safetensors
 vae/trellis_2_shape_vae_bf16.safetensors
 vae/trellis_2_texture_vae_bf16.safetensors
