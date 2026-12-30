@@ -14,9 +14,7 @@ CU130 = "/tmp/dobj_cu130"  # start.sh 가 torch cu130 으로 바꿨을 때만 �
 GLTFPACK = f"{V}/bin/gltfpack"  # zeux/meshoptimizer gltfpack 1.3 (MIT)
 MD = "/runpod-volume/models"
 PIXAL = f"{MD}/diffusion_models/pixal3d_int8_convrot.safetensors"  # TencentARC Pixal3D (MIT): 사진 픽셀을 3D 로 되쏘아 앞모습이 사진과 맞음. TRELLIS.2 와 뼈대·VAE 가 같아 모델과 조건 노드만 바꿈
-PIXAL_MV = f"{MD}/diffusion_models/pixal3d_multiview_int8_convrot.safetensors"  # 같은 물건 사진 여러 장용 가중치
-DA3 = f"{MD}/geometry_estimation/depth_anything_3_small.safetensors"  # Depth Anything 3 (Apache-2.0): Small 은 사진 1장의 화각, Base 는 여러 장의 카메라 위치 (custom_nodes/dobj_fix.py)
-DA3_MV = f"{MD}/geometry_estimation/depth_anything_3_base.safetensors"
+DA3 = f"{MD}/geometry_estimation/depth_anything_3_small.safetensors"  # Depth Anything 3 Small (Apache-2.0): 사진의 화각 (custom_nodes/dobj_fix.py)
 ENGINE = f"{V}/engine"  # 배경 엔진: compose.py, library.json, spec_prompt.md
 
 
@@ -63,8 +61,8 @@ QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12,
            # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
            "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float, "fov": float}
-# 사진 1장은 Pixal3D 로 (2026-12-30, 물건 8개로 정함). fill: 틈 메우기(20 이면 곰 한 마리에 관통 구멍 137개, 3 이하면 컵 입구까지 막음),
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float, "fov": float, "hi": int}
+# 사진 1장(Pixal3D)에서 바꾸는 것 (2026-12-30, 물건 8개로 정함). fill: 틈 메우기(20 이면 곰 한 마리에 관통 구멍 137개, 3 이하면 컵 입구까지 막음),
 # hard: 윤곽을 딱 자름(흐린 테두리가 귀 뒤 검은 얼룩이 됨), blur: 모양 만들 때만 사진을 뭉갬(털·천 무늬가 울퉁불퉁 새겨지지 않게)
 # ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음, padding: 조각 사이 여백
 PX = dict(fill=5, hard=0.9, blur=3, ao=False, padding=8)
@@ -219,10 +217,10 @@ def images(inp):
 
 # ---- 앞면 자동 맞추기 (2026-12-30) ----------------------------------------------------------
 # TRELLIS 는 물체를 자기 기준 방향으로 만들어 사진이 본 쪽이 모델마다 다름(-X, +X, 비스듬히 …).
-# 완성 GLB 를 36 방향에서 점으로 그려(바탕색 텍스처) 배경 지운 앞 사진과 견줌:
-#   겉모양 겹침(IoU) + '주된 색과 다른 곳'(눈·코·부리·무늬) 위치의 상관. 앞/뒤가 같은 모양이어도 무늬로 가림.
+# 완성 GLB 를 36 방향 x 내려다본 각도 4가지에서 점으로 그려(바탕색 텍스처) 배경 지운 앞 사진과 견줌:
+#   겉모양 겹침(IoU) + '주된 색과 다른 곳'(눈·코·부리·무늬) 위치의 상관 + 색 상관. 앞/뒤가 같은 모양이어도 무늬로 가림.
 # 고른 각도만큼 Y축으로 돌린 뿌리 노드를 씌워 사진이 본 쪽이 +Z 를 보게 함(모양 · 텍스처는 그대로).
-# 로컬 시험(정답 아는 6개: 오리 2 · 곰 3 · Tripo 1)에서 6/6, 한 번 1~2초.
+# 정답 아는 결과 31개(사진 기울기 8~42도)에서 앞을 30도 넘게 틀린 것: 똑바로 본 그림만 견줄 때 9개 -> 0개, 평균 4.8도, 한 번 1초 안팎.
 
 def _og_glb(b):
     jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); o = 20 + jl
@@ -304,14 +302,14 @@ def _og_fit(img, mask, N):
     return I, Mk
 
 
-def _og_render(P, C, yaw, N=32):
+def _og_render(P, C, yaw, pitch, N):
+    """P: 가운데 0, 가장 긴 변 1. 보통 사진 거리(화각 40도쯤)에서 pitch 만큼 내려다본 그림"""
     import numpy as np
-    c, s = math.cos(yaw), math.sin(yaw); x = P[:, 0] * c + P[:, 2] * s; z = -P[:, 0] * s + P[:, 2] * c; y = P[:, 1]
-    lo, hi = np.array([x.min(), y.min()]), np.array([x.max(), y.max()]); sc = (N - 1) / max(hi - lo)
-    px = ((x - lo[0]) * sc).astype(int); py = ((hi[1] - y) * sc).astype(int)
-    order = np.argsort(-z); _, first = np.unique((py * N + px)[order], return_index=True); idx = order[first]
-    img = np.zeros((N, N, 3), np.float32); m = np.zeros((N, N), bool); img[py[idx], px[idx]] = C[idx]; m[py[idx], px[idx]] = True
-    return _og_fit(img, m, N)
+    c, s = math.cos(yaw), math.sin(yaw); x = P[:, 0] * c + P[:, 2] * s; z = -P[:, 0] * s + P[:, 2] * c
+    c, s = math.cos(pitch), math.sin(pitch); y, z = P[:, 1] * c - z * s, P[:, 1] * s + z * c; k = 2 / (2 - z); x, y = x * k, y * k
+    sc = (N - 1) / max(np.ptp(x), np.ptp(y)); cell = ((y.max() - y) * sc).astype(int) * N + ((x - x.min()) * sc).astype(int)
+    o = np.argsort(z); top = np.full(N * N, -1); top[cell[o]] = o; m = top >= 0; img = np.zeros((N * N, 3), np.float32); img[m] = C[top[m]]  # 가까운 점이 마지막에 덮어씀
+    return _og_fit(img.reshape(N, N, 3), m.reshape(N, N), N)
 
 
 def _og_sal(I, M):
@@ -338,18 +336,19 @@ def _og_crop_mask(png):
 def orient_yaw(glb, crop_png, steps=36, N=32):
     """사진이 본 쪽을 +Z 로 돌릴 Y축 각도(라디안)와 확신(1등과 반대쪽 1등의 점수 차)"""
     import numpy as np
-    j, binc = _og_glb(glb); P, C = _og_points(j, binc); im, m = _og_crop_mask(crop_png)
+    j, binc = _og_glb(glb); P, C = _og_points(j, binc, 60000); P = P - (P.min(0) + P.max(0)) / 2; P /= np.ptp(P, 0).max(); im, m = _og_crop_mask(crop_png)
     I0, M0 = _og_fit(im, m, N)
     if I0 is None:
         raise RuntimeError("앞 사진 물체를 못 찾음")
     S0 = _og_sal(I0, M0); res = []
+
+    def corr(a, b):
+        a, b = a - a.mean(0), b - b.mean(0); return (a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6)
     for k in range(steps):
-        yaw = 2 * math.pi * k / steps; I1, M1 = _og_render(P, C, yaw, N)
-        if I1 is None:
-            continue
-        iou = (M0 & M1).sum() / max(1, (M0 | M1).sum()); S1 = _og_sal(I1, M1); U = M0 | M1
-        a = S0[U] - S0[U].mean(); b = S1[U] - S1[U].mean(); corr = (a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6)
-        res.append(((1 - iou) + 0.5 * (1 - corr), yaw))
+        yaw = 2 * math.pi * k / steps
+        for pitch in (0, 15, 30, 45):
+            I1, M1 = _og_render(P, C, yaw, math.radians(pitch), N); U = M0 | M1
+            res.append((-2 * (M0 & M1).sum() / U.sum() - 0.5 * corr(S0[U], _og_sal(I1, M1)[U]) - 0.5 * corr(I0[U], I1[U]), yaw))
     res.sort(); best = res[0]
     opp = min(s for s, y in res if abs(((y - best[1] + math.pi) % (2 * math.pi)) - math.pi) > math.pi / 2)
     return best[1], opp - best[0]
@@ -519,14 +518,15 @@ def settle(glb, turn):
 
 
 def engine_of(quality, tune, views):
-    """어느 3D 모델로 만들지: 모델 파일이 볼륨에 있으면 pixal (여러 장이면 여러 장용), 없거나 tune engine=trellis 면 trellis"""
-    return "pixal" if (tune or {}).get("engine") != "trellis" and all(map(os.path.exists, (PIXAL_MV, DA3_MV) if views else (PIXAL,))) else "trellis"
+    """어느 3D 모델로 만들지: 사진 1장은 pixal, 여러 장은 trellis (tune engine=trellis 면 1장도 trellis).
+    Pixal3D 여러 장용은 사진마다 카메라를 알아야 하는데, 사진만 보고 찾은 카메라가 조금만 틀려도 물건이 휘었다 (2026-12-30: 실제 사진 4묶음 중 3묶음, 정답 있는 새 스캔 10개 중 7개에서 trellis 모양이 더 맞음, 평균 오차 1.05% 대 1.25%)"""
+    return "pixal" if not views and (tune or {}).get("engine") != "trellis" and os.path.exists(PIXAL) else "trellis"
 
 
-def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None, f35=()):
+def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra=None, f35=0.0):
     """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)
     views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)
-    f35: 사진마다 파일에 적힌 렌즈(35mm 환산 mm, 모르면 0)"""
+    f35: 앞 사진 파일에 적힌 렌즈(35mm 환산 mm, 모르면 0)"""
     q = dict(QUALITY.get(quality, QUALITY["fast"])); px = engine_of(quality, tune, views) == "pixal"
     if px:
         q.update(PX, **({} if quality == "high" else PX_FAST))
@@ -545,35 +545,26 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         i = wf["241"]["inputs"]; [i.pop(k) for k in [k for k in i if k.startswith("sign_mode.")]]; i["sign_mode"] = q["sign"]
         i.update({"sign_mode.qef": False, "sign_mode.fill": max(0.0, min(1000.0, q.get("fill", 20.0)))} if q["sign"] == "solid" else {"sign_mode.qef": True, "sign_mode.manifold": False})
     if px:  # ComfyUI 공식 Pixal3D 틀과 같은 연결. 화각은 공식 틀의 MoGe(가중치가 비상업 전용) 대신 DA3 로 잼. 화각이 틀리면 안 보이는 옆이 망가짐(23도 로봇을 35도로 넣으면 바퀴가 무너짐)
-        wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL_MV if views else PIXAL)
+        wf["40"]["inputs"]["unet_name"] = os.path.basename(PIXAL)
         fov = max(15.0, min(75.0, q["fov"])) if q.get("fov") else 32.0; mask = wf["312"]["inputs"]["masks"]
         if not q.get("fov") and os.path.exists(DA3):
             wf["55"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3), "weight_dtype": "fp32"}}
-            wf["242"] = {"class_type": "DobjFov", "inputs": {"da3_model": ["55", 0], "image": ["122", 0], "mask": mask, "pad_factor": wf["312"]["inputs"]["pad_factor"], "f35": f35[0] if f35 else 0.0}}
+            wf["242"] = {"class_type": "DobjFov", "inputs": {"da3_model": ["55", 0], "image": ["122", 0], "mask": mask, "pad_factor": wf["312"]["inputs"]["pad_factor"], "f35": f35}}
             fov = ["242", 0]
         if q["hard"]:
             wf["706"] = {"class_type": "ThresholdMask", "inputs": {"mask": mask, "value": min(0.99, q["hard"])}}; wf["312"]["inputs"]["masks"] = ["706", 0]
-        pic, cams = ["312", 0], ""
-        if views:  # 배경 지운 사진들로 카메라 위치를 찾아, 앞 사진 기준으로 줄 세움
-            vi = {"da3_model": ["57", 0], "image1": ["122", 0], "mask1": mask, "fov1": fov}; wf["57"] = {"class_type": "LoadDA3Model", "inputs": {"model_name": os.path.basename(DA3_MV), "weight_dtype": "fp32"}}
-            for i, v in enumerate(views[:3]):
-                wf[f"6{i}0"] = {"class_type": "LoadImage", "inputs": {"image": v}}; wf[f"6{i}1"] = {"class_type": "RemoveBackground", "inputs": dict(wf["192"]["inputs"], image=[f"6{i}0", 0])}
-                if isinstance(fov, list):
-                    wf[f"6{i}2"] = {"class_type": "DobjFov", "inputs": dict(wf["242"]["inputs"], image=[f"6{i}0", 0], mask=[f"6{i}1", 0], f35=f35[i + 1] if len(f35) > i + 1 else 0.0)}
-                vi.update({f"image{i + 2}": [f"6{i}0", 0], f"mask{i + 2}": [f"6{i}1", 0], f"fov{i + 2}": [f"6{i}2", 0] if isinstance(fov, list) else fov})
-            wf["709"] = {"class_type": "DobjViews", "inputs": vi}; pic, cams = ["709", 0], ["709", 1]
-            wf["710"] = {"class_type": "PreviewAny", "inputs": {"source": ["709", 2]}}
+        pic = ["312", 0]
         wf["707"] = {"class_type": "ImageBlur", "inputs": {"image": pic, "blur_radius": min(31, math.ceil(q["blur"] * 2)), "sigma": q["blur"]}} if q["blur"] else None
         # 색 단계는 또렷한 사진으로 (뭉갠 사진을 쓰면 안 보이는 뒤쪽이 분홍·노랑으로 물듦)
-        wf["299"] = {"class_type": "DobjPixalCond", "inputs": {"clip_vision_model": wf["299"]["inputs"]["clip_vision_model"], "shape_image": ["707", 0] if q["blur"] else pic, "tex_image": pic, "fov": fov, "cams": cams}}
+        wf["299"] = {"class_type": "DobjPixalCond", "inputs": {"clip_vision_model": wf["299"]["inputs"]["clip_vision_model"], "shape_image": ["707", 0] if q["blur"] else pic, "tex_image": pic, "fov": fov}}
         wf["98"]["inputs"].update(positive=["299", 2], negative=["299", 3])
         if not q["blur"]:
             wf.pop("707")
     pos = ["299", 0]
-    if views and not px:  # 앞 사진을 더 믿는다 (평균에서 front 배)
+    if views:  # 앞 사진을 더 믿는다 (평균에서 front 배)
         wf["298"] = {"class_type": "ConditioningSetAreaStrength", "inputs": {"conditioning": pos, "strength": front}}
         pos = ["298", 0]
-    for i, v in enumerate([] if px else views[:3]):  # 사진마다 배경 지우고 조건을 만들어 한 목록으로 묶으면, 매 걸음 모든 사진의 예측을 평균한다 (TRELLIS 다중 사진 multidiffusion)
+    for i, v in enumerate(views[:3]):  # 사진마다 배경 지우고 조건을 만들어 한 목록으로 묶으면, 매 걸음 모든 사진의 예측을 평균한다 (TRELLIS 다중 사진 multidiffusion)
         a, b, c, d = (f"6{i}{j}" for j in range(4))
         wf[a] = {"class_type": "LoadImage", "inputs": {"image": v}}
         wf[b] = {"class_type": "RemoveBackground", "inputs": dict(wf["192"]["inputs"], image=[a, 0])}
@@ -602,7 +593,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
         wf["210"]["inputs"].pop("normal_map", None); wf.pop("224", None)
     if extra is not None:  # 앞면 맞추기용: 배경 지운 앞 사진
         wf["700"] = {"class_type": "SaveImage", "inputs": {"images": ["312", 0], "filename_prefix": "dobj/crop"}}
-        if px and not views and q.get("paint", True):  # 사진 색 입히기용: 윤곽
+        if px and q.get("paint", True):  # 사진 색 입히기용: 윤곽
             c = wf["312"]["inputs"]  # ComfyUI 0.50 의 자르기 노드는 윤곽을 안 내보내서, 윤곽 그림을 같은 자리로 한 번 더 자름(값은 제곱이 됨)
             wf["701"] = {"class_type": "MaskToImage", "inputs": {"mask": c["masks"]}}
             wf["704"] = {"class_type": "ImageCropToMask", "inputs": dict(c, images=["701", 0])}
@@ -622,8 +613,6 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
                 extra["crop"] = view(v["700"]["images"][0])
                 if v.get("702", {}).get("images"):
                     extra["mask"] = view(v["702"]["images"][0]); extra["fov"] = float(v["703"]["text"][0]) if isinstance(fov, list) else fov
-            if extra is not None and v.get("710", {}).get("text"):
-                extra["views"] = json.loads(v["710"]["text"][0])
             yield "glb", glb_jpeg(view(v["322"]["3d"][0]), q.get("jpeg", 88)), p
 
 
@@ -635,10 +624,10 @@ def model(inp):
     for i, v in enumerate((inp.get("views") or [])[:3]):
         views.append(f"{name[:-4]}_v{i}.png")
         Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}")
-    f35 = [float(x) if isinstance(x, (int, float)) and 8 <= x <= 600 else 0.0 for x in inp["f35"][:4]] if isinstance(inp.get("f35"), list) else []
+    f35 = inp.get("f35"); f35 = float(f35) if isinstance(f35, (int, float)) and 8 <= f35 <= 600 else 0.0
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
     tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else None
-    want = bool(inp.get("orient")) or inp.get("quality") == "pro"; px = engine_of(inp.get("quality"), tune, views) == "pixal"; extra = {} if want or px else None
+    want = bool(inp.get("orient")) or inp.get("quality") == "pro"; px = engine_of(inp.get("quality"), tune, views) == "pixal"; extra = {} if want or px or views else None
     for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), float(inp.get("front", 2.0)), tune, extra, f35):
         if kind == "stage":
             yield {"type": "stage", "name": v, "p": p}
@@ -655,12 +644,10 @@ def model(inp):
             except Exception as e:  # 입히기가 실패해도 원래 결과는 보낸다
                 paint = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
         glb, orient = settle(glb, not want)
-        if extra.get("views"):
-            orient["views"] = extra["views"]
-    elif want and extra.get("crop"):
+    elif extra and extra.get("crop"):
         yield {"type": "stage", "name": "앞면 맞추는 중"}
         try:
-            t2 = time.time(); yaw, conf = orient_yaw(glb, extra["crop"]); glb = rotate_glb(glb, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)])
+            t2 = time.time(); yaw, conf = orient_yaw(glb, extra["crop"]); yaw -= 0 if want else math.pi / 2; glb = rotate_glb(glb, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)])
             orient = {"yaw": round(math.degrees(yaw)) % 360, "conf": round(float(conf), 3), "secs": round(time.time() - t2, 2)}
         except Exception as e:
             orient = {"error": str(e)[:200]}

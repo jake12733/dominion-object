@@ -187,7 +187,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
 <script src="holo.js"></script>
 <script>
 const $ = (s) => document.querySelector(s), API = 'https://api.runpod.ai/v2/';
-let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false, same = false, views = [], f35 = [];
+let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false, same = false, views = [], f35 = 0;
 // 연결 링크(#e=..&k=.., Dominion 받기·폰 QR)로 들어오면 저장하고 주소에서 지운다.
 // 아이폰 Safari 는 홈 화면 앱과 저장소가 따로라, 매니페스트를 빼고 주소를 남겨 홈 화면에 추가할 때 연결이 든 지금 주소가 시작 주소가 되게 함. shortcut: 실제 아이폰 미확인, 안 되면 홈 화면 앱 설정에서 한 번 넣기
 { const h = new URLSearchParams(location.hash.slice(1)); if (h.get('e') && h.get('k')) { cfg = { endpoint: h.get('e'), key: h.get('k') }; localStorage.setItem('dobj.cfg', JSON.stringify(cfg)); if (/iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone) $('link[rel=manifest]').remove(); else history.replaceState(null, '', location.pathname); } }
@@ -241,7 +241,7 @@ async function makeImages() {
   } catch (e) { fail(e); } finally { busy(false); }
 }
 function choose(im) { const all = [...document.querySelectorAll('#grid img')]; all.forEach((x) => x.classList.toggle('sel', x === im)); pick = im.src; $('#to3d').disabled = false;
-  views = same ? all.filter((x) => x !== im).map((x) => x.src.split(',')[1]) : []; f35 = [im, ...(same ? all.filter((x) => x !== im) : [])].map((x) => x.f35 || 0); } // 같은 물건 사진 여러 장: 고른 것이 앞, 나머지는 뒤·옆
+  views = same ? all.filter((x) => x !== im).map((x) => x.src.split(',')[1]) : []; f35 = im.f35 || 0; } // 같은 물건 사진 여러 장: 고른 것이 앞, 나머지는 뒤·옆
 $('#go').onclick = makeImages; $('#again').onclick = makeImages;
 document.querySelectorAll('#qual button').forEach((b) => b.onclick = () => { quality = b.dataset.q; document.querySelectorAll('#qual button').forEach((x) => x.classList.toggle('on', x === b)); });
 
