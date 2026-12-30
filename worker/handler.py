@@ -1,8 +1,8 @@
 # Dominion Object 서버리스 워커 (RunPod). 글 -> 그림 후보 -> (고른 그림/사진) -> 텍스처 입힌 3D GLB, 그리고 글 -> 배경 장면
-# 입력 {"mode":"warm"} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
+# 입력 {"mode":"warm","heat":["images","model","views"]} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
 #      | {"mode":"scene","prompt":"...","quality":"fast|high"}
 # 결과는 /stream 으로 조각조각 보낸다(한 조각 1MB 제한, /run 결과 10MB 제한 때문)
-import math, runpod, json, time, os, io, re, sys, copy, base64, random, struct, uuid, shutil, subprocess, urllib.request
+import math, runpod, json, time, os, io, re, sys, copy, base64, random, struct, uuid, shutil, subprocess, threading, urllib.request
 import websocket
 from PIL import Image
 
@@ -724,6 +724,32 @@ def scene(inp):
     shutil.rmtree(d, ignore_errors=True)
 
 
+# ---- 미리 데우기 (2026-12-30) ---------------------------------------------------------------
+# 새로 켜진 워커의 첫 3D 는 계산(H100 10초 남짓)보다 모델 올리기 · 첫 계산 준비가 길다. 앱을 열거나 사진을 고를 때 오는 warm 요청에 답한 뒤,
+# 뒤에서 공 하나를 실제로 만들어 본다. 진짜 일이 오면 바로 비켜 준다(올려 둔 모델은 남음).
+HEAT = {"done": set(), "stop": False, "t": None}
+
+
+def preheat(kinds):
+    """kinds: images(글 -> 그림), model(사진 1장 -> 3D), views(여러 장 -> 3D). 한 워커에서 종류마다 한 번"""
+    try:
+        from PIL import ImageDraw
+        im = Image.new("RGB", (512, 512), (205, 205, 205)); d = ImageDraw.Draw(im)
+        for r in range(150, 0, -2):
+            d.ellipse((256 - r - (150 - r) // 3, 256 - r - (150 - r) // 3, 256 + r - (150 - r) // 3, 256 + r - (150 - r) // 3), (230 - r // 2, 40 + (150 - r) // 2, 40 + (150 - r) // 2))
+        im.save("/comfyui/input/dobj_heat.png")
+        for k in kinds:
+            if HEAT["stop"]:
+                break
+            if k in HEAT["done"]:
+                continue
+            for _ in [draw("a red toy ball", 1, 1)] if k == "images" else build("dobj_heat.png", "fast", 1, ["dobj_heat.png"] if k == "views" else ()):
+                pass
+            HEAT["done"].add(k)
+    except Exception as e:  # 비켜 준 것(중단)도 여기로 온다
+        print("preheat", str(e)[:200], flush=True)
+
+
 _T0, _NEW = os.path.getmtime(__file__), {}
 
 
@@ -749,8 +775,13 @@ def _run(job):
         except Exception:
             yield {"type": "stage", "name": "서버 켜는 중 (처음 한 번, 1분 안팎)"}
         ready()
+        if mode != "warm" and HEAT["t"] and HEAT["t"].is_alive():
+            HEAT["stop"] = True; api("/interrupt", {})
         if mode == "warm":
-            yield {"type": "ready", "cu130": os.path.exists(CU130), "rev": int(os.path.getmtime(__file__)), **HOST}
+            yield {"type": "ready", "cu130": os.path.exists(CU130), "rev": int(os.path.getmtime(__file__)), "heated": sorted(HEAT["done"]), **HOST}
+            if not (HEAT["t"] and HEAT["t"].is_alive()):
+                want = inp.get("heat") if isinstance(inp.get("heat"), list) else ["model", "views"]
+                HEAT.update(stop=False, t=threading.Thread(target=preheat, args=([k for k in want if k in ("images", "model", "views")],), daemon=True)); HEAT["t"].start()
         elif mode == "images":
             yield from images(inp)
         elif mode == "model":

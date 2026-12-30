@@ -35,6 +35,8 @@ fi
 Q=$( (cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo "$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null) $(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us 2>/dev/null)") | awk '($1+0)>0 && ($2+0)>0 {q=int($1/$2+0.5); print (q<1?1:q)}')
 [ -n "$Q" ] && export DOBJ_CPUS=$Q OMP_NUM_THREADS=$Q MKL_NUM_THREADS=$Q OPENBLAS_NUM_THREADS=$Q NUMEXPR_NUM_THREADS=$Q
 NB=16; [ -n "$Q" ] && [ "$Q" -lt 16 ] && NB=$Q; export NUMBA_NUM_THREADS=$NB
+# UV 묶기의 첫 번역(11초)을 볼륨에 저장해 다음 워커가 그대로 씀 (0.9초, CPU 종류마다 한 벌, 0.4MB)
+export NUMBA_CACHE_DIR=$V/numba_cache
 # 작은 고침 노드 (dobj_fix.py: cu130 글 생성 오류 피하기, CPU 수를 몫으로 알려 주기)
 cp $V/custom_nodes/*.py /comfyui/custom_nodes/ 2>/dev/null
 MEM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)

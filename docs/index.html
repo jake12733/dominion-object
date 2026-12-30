@@ -154,7 +154,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
     <div class="row"><button class="main" id="to3d" disabled>이 그림으로 3D 만들기</button><button id="again">다른 그림 4장</button></div>
   </div>
   <div id="view" class="hide">
-    <model-viewer id="mv" camera-controls auto-rotate shadow-intensity="1" exposure="1.05" environment-image="neutral" ar ar-modes="webxr scene-viewer quick-look" touch-action="pan-y"></model-viewer>
+    <model-viewer id="mv" camera-controls auto-rotate camera-orbit="-90deg 75deg auto" shadow-intensity="1" exposure="1.05" environment-image="neutral" ar ar-modes="webxr scene-viewer quick-look" touch-action="pan-y"></model-viewer>
     <div class="row"><b id="title" class="grow"></b><span id="meta" class="hint"></span></div>
     <div class="row"><span class="hint">높이(m)</span><input id="h" type="number" min="0" step="0.05" placeholder="그대로" style="width:110px">
       <button data-x="glb">GLB</button><button data-x="fbx">FBX (게임 엔진)</button><button data-x="usdz">USDZ (아이폰)</button><button data-x="obj">OBJ (모양만)</button><button data-x="stl">STL (3D 프린트)</button></div>
@@ -187,7 +187,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
 <script src="holo.js"></script>
 <script>
 const $ = (s) => document.querySelector(s), API = 'https://api.runpod.ai/v2/';
-let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, warmed = false, same = false, views = [], f35 = 0;
+let cfg = JSON.parse(localStorage.getItem('dobj.cfg') || '{}'), pick = null, quality = 'fast', cur = null, abort = null, same = false, views = [], f35 = 0;
 // 연결 링크(#e=..&k=.., Dominion 받기·폰 QR)로 들어오면 저장하고 주소에서 지운다.
 // 아이폰 Safari 는 홈 화면 앱과 저장소가 따로라, 매니페스트를 빼고 주소를 남겨 홈 화면에 추가할 때 연결이 든 지금 주소가 시작 주소가 되게 함. shortcut: 실제 아이폰 미확인, 안 되면 홈 화면 앱 설정에서 한 번 넣기
 { const h = new URLSearchParams(location.hash.slice(1)); if (h.get('e') && h.get('k')) { cfg = { endpoint: h.get('e'), key: h.get('k') }; localStorage.setItem('dobj.cfg', JSON.stringify(cfg)); if (/iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone) $('link[rel=manifest]').remove(); else history.replaceState(null, '', location.pathname); } }
@@ -225,8 +225,9 @@ function bar(p) { $('#barI').style.width = Math.round(p * 100) + '%'; H.set(p); 
 function fail(e) { $('#err').textContent = e.message || String(e); }
 $('#cancel').onclick = () => abort && (abort.stop = true);
 
-function warm() { if (warmed || !cfg.endpoint) return; warmed = true; rp('/health').then((h) => { if (!(h.workers?.idle || h.workers?.running)) rp('/run', { input: { mode: 'warm' } }).catch(() => {}); }).catch(() => {}); }
-$('#prompt').addEventListener('input', warm, { once: true });
+let warmAt = 0;   // 곧 쓸 일(heat)을 알려 서버가 모델을 미리 올려 두게 함. 2분에 한 번만(서버는 2분 쉬면 꺼짐)
+function warm(heat) { if (!cfg.endpoint || Date.now() - warmAt < 120e3) return; warmAt = Date.now(); rp('/run', { input: { mode: 'warm', heat } }).catch(() => {}); }
+$('#prompt').addEventListener('input', () => warm(['images', 'model']));
 
 async function makeImages() {
   const text = $('#prompt').value.trim(); if (!text) return $('#prompt').focus();
@@ -264,7 +265,7 @@ async function lens35(blob) {
   return 0;
 }
 $('#photo').onchange = async (ev) => {
-  const fl = [...ev.target.files].slice(0, 4); if (!fl.length) return; warm(); same = fl.length > 1;
+  const fl = [...ev.target.files].slice(0, 4); if (!fl.length) return; warm(fl.length > 1 ? ['views'] : ['model']); same = fl.length > 1;
   $('#cands').classList.remove('hide'); $('#grid').innerHTML = '';
   $('#en').textContent = same ? `사진 ${fl.length}장: 테두리 친 사진이 앞, 나머지는 같은 물건의 뒤·옆으로 씁니다` : '사진: ' + fl[0].name;
   for (const f of fl) { // 2048: 물건이 사진의 절반만 차지해도 글씨·결이 살아남음 (1024 와 만드는 시간은 같음)
@@ -329,7 +330,7 @@ async function exportAs(fmt) {
 // 배경: 글 -> 서버(장면 설계·지형·새 물체) -> 파일들 -> scene.html(도미니언 엔진)에 넘겨 보여 줌
 let squality = 'fast', scur = null, stick = null;
 document.querySelectorAll('#squal button').forEach((b) => b.onclick = () => { squality = b.dataset.q; document.querySelectorAll('#squal button').forEach((x) => x.classList.toggle('on', x === b)); });
-$('#sprompt').addEventListener('input', warm, { once: true });
+$('#sprompt').addEventListener('input', () => warm(['images', 'model']));
 function sbusy(on) { $('#sprog').classList.toggle('on', on); if (on) SH.start({ scene: true }); else SH.stop(); $('#sgo').disabled = on; if (on) $('#serr').textContent = ''; clearInterval(stick); if (on) { const t0 = Date.now(); sbar(0); stick = setInterval(() => $('#ssecs').textContent = Math.round((Date.now() - t0) / 1000) + '초', 1000); } }
 function sbar(p) { $('#sbarI').style.width = Math.round(p * 100) + '%'; SH.set(p); }
 $('#sgo').onclick = async () => {

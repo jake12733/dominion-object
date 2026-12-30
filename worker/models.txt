@@ -1,10 +1,10 @@
+background_removal/birefnet.safetensors
+clip_vision/dino_v3_L_naf_fp32.safetensors
+geometry_estimation/depth_anything_3_small.safetensors
+diffusion_models/pixal3d_int8_convrot.safetensors
+vae/trellis_2_shape_vae_bf16.safetensors
+vae/trellis_2_texture_vae_bf16.safetensors
+diffusion_models/trellis_2_int8_convrot.safetensors
 text_encoders/qwen_3_4b.safetensors
 diffusion_models/z_image_turbo_bf16.safetensors
 vae/ae.safetensors
-background_removal/birefnet.safetensors
-clip_vision/dino_v3_L_naf_fp32.safetensors
-diffusion_models/pixal3d_int8_convrot.safetensors
-diffusion_models/trellis_2_int8_convrot.safetensors
-geometry_estimation/depth_anything_3_small.safetensors
-vae/trellis_2_shape_vae_bf16.safetensors
-vae/trellis_2_texture_vae_bf16.safetensors
