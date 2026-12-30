@@ -726,7 +726,7 @@ def scene(inp):
 
 # ---- 미리 데우기 (2026-12-30) ---------------------------------------------------------------
 # 새로 켜진 워커의 첫 3D 는 계산(H100 10초 남짓)보다 모델 올리기 · 첫 계산 준비가 길다. 앱을 열거나 사진을 고를 때 오는 warm 요청에 답한 뒤,
-# 뒤에서 공 하나를 실제로 만들어 본다. 진짜 일이 오면 바로 비켜 준다(올려 둔 모델은 남음).
+# 뒤에서 막대 하나를 실제로 만들어 본다. 진짜 일이 오면 바로 비켜 준다(올려 둔 모델은 남음).
 HEAT = {"done": set(), "stop": False, "t": None}
 
 
@@ -734,9 +734,11 @@ def preheat(kinds):
     """kinds: images(글 -> 그림), model(사진 1장 -> 3D), views(여러 장 -> 3D). 한 워커에서 종류마다 한 번"""
     try:
         from PIL import ImageDraw
-        im = Image.new("RGB", (512, 512), (205, 205, 205)); d = ImageDraw.Draw(im)
-        for r in range(150, 0, -2):
-            d.ellipse((256 - r - (150 - r) // 3, 256 - r - (150 - r) // 3, 256 + r - (150 - r) // 3, 256 + r - (150 - r) // 3), (230 - r // 2, 40 + (150 - r) // 2, 40 + (150 - r) // 2))
+        im = Image.new("RGB", (512, 512), (205, 205, 205)); d = ImageDraw.Draw(im)  # 가느다란 막대: 표면이 좁아 계산이 짧음 (공은 2배 넘게 걸림)
+        for r in range(26, 0, -1):
+            o = (26 - r) // 3; c = (150 + 3 * (26 - r), 30 + 3 * (26 - r), 30 + 3 * (26 - r)); d.line((150 - o, 362 - o, 362 - o, 150 - o), c, 2 * r)
+            for x, y in ((150 - o, 362 - o), (362 - o, 150 - o)):
+                d.ellipse((x - r, y - r, x + r, y + r), c)
         im.save("/comfyui/input/dobj_heat.png")
         for k in kinds:
             if HEAT["stop"]:
