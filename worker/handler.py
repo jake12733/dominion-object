@@ -92,7 +92,7 @@ def run(wf, limit=1200):
     cid = uuid.uuid4().hex
     ws = websocket.create_connection(f"ws://{C}/ws?clientId={cid}", timeout=limit)
     pid = json.loads(api("/prompt", {"prompt": wf, "client_id": cid}))["prompt_id"]
-    t = time.time(); cur, tn, took = None, t, {}
+    t = time.time(); cur, tn, took, said = None, t, {}, 0
     try:
         while time.time() - t < limit:
             m = ws.recv()
@@ -109,7 +109,8 @@ def run(wf, limit=1200):
             if m["type"] == "executing" and d.get("node") in STAGES:
                 yield ("stage", STAGES[d["node"]], None)
             elif m["type"] == "progress" and d.get("node") in STAGES and d.get("max"):
-                yield ("stage", STAGES[d["node"]], round(d["value"] / d["max"], 2))
+                if time.time() - said > 0.8:  # 알림 하나 올리는 데 0.1초 넘게 걸림: 다 보내면 밀려서 끝난 것을 늦게 안다
+                    said = time.time(); yield ("stage", STAGES[d["node"]], round(d["value"] / d["max"], 2))
             elif m["type"] == "execution_error":
                 raise RuntimeError(f"{d.get('node_type')}: {str(d.get('exception_message', ''))[:300]}")
             elif m["type"] == "executing" and d.get("node") is None or m["type"] == "execution_success":
@@ -143,7 +144,7 @@ def glb_jpeg(b, q=88):
     out = bytearray(); views = []
     for i, v in enumerate(j["bufferViews"]):
         s = v.get("byteOffset", 0); data = binc[s:s + v["byteLength"]]
-        if i in imgs:
+        if i in imgs and data[:2] != b"\xff\xd8":  # 보통은 dobj_fix.py 가 이미 JPEG 로 넣어 둠
             data = jpeg(data, q)
         out += b"\0" * (-len(out) % 4)
         nv = dict(v); nv["byteOffset"] = len(out); nv["byteLength"] = len(data); views.append(nv); out += data
@@ -178,6 +179,35 @@ def parts(kind, data, **extra):
     b = base64.b64encode(data).decode(); step = 950_000; n = max(1, (len(b) + step - 1) // step)
     for i in range(n):
         yield {"type": kind, "i": i, "n": n, "data": b[i * step:(i + 1) * step], **extra}
+
+
+def at_once(job, out):
+    """파일 조각(glb · file)은 모아 두었다가 여러 개를 동시에 올린다: SDK 는 하나를 다 올린 뒤에야 다음 것을 받아서 조각(1MB)마다 0.7초씩 걸림.
+    못 올린 조각은 하던 대로 하나씩 내보낸다. 받는 쪽은 조각 번호(i)로 맞추므로 순서가 섞이거나 겹쳐도 됨"""
+    big = []
+    for x in out:
+        if x.get("type") in ("glb", "file"):
+            big.append(x)
+        else:
+            yield x
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        from runpod.http_client import get_auth_header
+        from runpod.serverless.modules.rp_http import JOB_STREAM_URL
+        url = JOB_STREAM_URL.replace("$ID", job["id"]) + "&isStream=false"; head = {**get_auth_header(), "charset": "utf-8", "Content-Type": "application/x-www-form-urlencoded", "X-Request-ID": job["id"]}
+
+        def up(x):  # SDK 의 stream_result 와 같은 요청
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, json.dumps({"output": x}, ensure_ascii=False).encode(), head), timeout=60) as r:
+                    return r.status == 200
+            except Exception as e:
+                print("at_once", str(e)[:200], flush=True); return False
+        if len(big) > 1 and url.startswith("http"):
+            with ThreadPoolExecutor(8) as ex:
+                big = [x for x, ok in zip(big, list(ex.map(up, big))) if not ok]
+    except Exception as e:
+        print("at_once", str(e)[:200], flush=True)
+    yield from big
 
 
 def english(text, seed):
@@ -249,16 +279,6 @@ def _og_fit(img, mask, N):
     return I, Mk
 
 
-def _og_render(P, C, yaw, pitch, N):
-    """P: 가운데 0, 가장 긴 변 1. 보통 사진 거리(화각 40도쯤)에서 pitch 만큼 내려다본 그림"""
-    import numpy as np
-    c, s = math.cos(yaw), math.sin(yaw); x = P[:, 0] * c + P[:, 2] * s; z = -P[:, 0] * s + P[:, 2] * c
-    c, s = math.cos(pitch), math.sin(pitch); y, z = P[:, 1] * c - z * s, P[:, 1] * s + z * c; k = 2 / (2 - z); x, y = x * k, y * k
-    sc = (N - 1) / max(np.ptp(x), np.ptp(y)); cell = ((y.max() - y) * sc).astype(int) * N + ((x - x.min()) * sc).astype(int)
-    o = np.argsort(z); top = np.full(N * N, -1); top[cell[o]] = o; m = top >= 0; img = np.zeros((N * N, 3), np.float32); img[m] = C[top[m]]  # 가까운 점이 마지막에 덮어씀
-    return _og_fit(img.reshape(N, N, 3), m.reshape(N, N), N)
-
-
 def _og_sal(I, M):
     import numpy as np
     a = I[M]; med = np.median(a, 0); ch = I / (I.sum(2, keepdims=True) + 1); cm = med / (med.sum() + 1)
@@ -298,10 +318,10 @@ def _pv_c(name, *a, rows=0):
         assert os.name == "nt" or " avx2 " in open("/proc/cpuinfo").read(), "CPU 에 AVX2 가 없음"  # 없는 기계에서 부르면 서버가 통째로 죽음: 색 입히기만 건너뛰게
         h, p = tempfile.mkstemp("-paint.so"); os.close(h); shutil.copyfile(f"{V}/bin/paint.{'dll' if os.name == 'nt' else 'so'}", p); c = ctypes.CDLL(p); c.bake.restype = ctypes.c_int64; _pv_c.lib = c  # 배포하며 볼륨의 파일을 바꿔도 돌던 워커가 죽지 않게 복사본을 염
     assert all(x.flags.c_contiguous for x in a if isinstance(x, np.ndarray)), name
-    f = getattr(_pv_c.lib, name); a = [ctypes.c_void_p(x.ctypes.data) if isinstance(x, np.ndarray) else ctypes.c_float(x) if isinstance(x, (float, np.floating)) else x for x in a]
+    f = getattr(_pv_c.lib, name); q = [ctypes.c_void_p(x.ctypes.data) if isinstance(x, np.ndarray) else ctypes.c_float(x) if isinstance(x, (float, np.floating)) else x for x in a]  # a 를 그대로 쥐고 있어야 함: 그 자리에서 만들어 넘긴 배열이 계산 도중에 풀림
     if not rows:
-        return f(*a)
-    i = a.index("rows"); cut = np.linspace(0, rows, 25).astype(int).tolist(); return _pp_threads(lambda k: f(*a[:i], *cut[k:k + 2], *a[i + 1:]), range(24))
+        return f(*q)
+    i = q.index("rows"); cut = np.linspace(0, rows, 25).astype(int).tolist(); return _pp_threads(lambda k: f(*q[:i], *cut[k:k + 2], *q[i + 1:]), range(24))
 
 
 def _pp_sample(I, u, v):
@@ -338,6 +358,12 @@ def _pv_small(I, n):
     I = np.ascontiguousarray(I, np.float32); o = np.empty((n, n) + I.shape[2:], np.float32); _pv_c("shrink", I, S, S // n, I.shape[2] if I.ndim == 3 else 1, "rows", o, rows=n); return o
 
 
+def _pv_blur(I, s, cut=4.):
+    """흐리기 (scipy gaussian_filter 와 같은 값, 정사각형 그림만)"""
+    import numpy as np
+    I = np.ascontiguousarray(I, np.float32); o = np.empty_like(I); _pv_c("blur", I, len(I), I.shape[2] if I.ndim == 3 else 1, float(s), float(cut), o); return o
+
+
 def _pv_axes(yaw, pitch):
     import numpy as np
     c, s, a, b = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch); return np.array([[1, 0, 0], [0, a, -b], [0, b, a]]) @ np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
@@ -347,19 +373,14 @@ def _pv_find(P, C, pics, N=32, steps=36):
     """사진마다 어느 쪽에서 찍었나: 36 방향 x 기울기 4가지 그림과 견줌(겹침 + 눈에 띄는 무늬 자리 + 색).
     돌려줌: 사진마다 [(점수, 방향, 기울기, 밝힐 배율) 1등, 40도 넘게 떨어진 것 중 1등]"""
     import numpy as np
-    T = [(I, M, _og_sal(I, M)) for I, M in (_og_fit(c, m > 0.5, N) for c, m in pics)]; lum = lambda I, B: float(I[B].mean(0) @ [.2126, .7152, .0722]) + 24
+    A = np.array([(2 * math.pi * k / steps, math.radians(p)) for k in range(steps) for p in (0, 15, 30, 45)], np.float32); V = np.empty((len(A), N, N, 4), np.float32); _pv_c("turns", P, C, len(P), A, N, "rows", V, rows=len(A))
+    I1, M1 = V[..., :3], V[..., 3] > 0; S1 = np.stack([_og_sal(i, m) for i, m in zip(I1, M1)])[..., None]; add = lambda x: x.sum((1, 2)); lum = lambda I, B: add(I @ np.array([.2126, .7152, .0722], np.float32) * B) / np.maximum(add(B), 1) + 24; out = []
 
-    def corr(a, b):
-        a, b = a - a.mean(0), b - b.mean(0); return (a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6)
-
-    def one(kp):
-        yaw, pitch = 2 * math.pi * kp[0] / steps, math.radians(kp[1]); I1, M1 = _og_render(P, C, yaw, pitch, N); S1 = _og_sal(I1, M1); o = []
-        for I0, M0, S0 in T:
-            U, B = M0 | M1, M0 & M1; o.append((-2 * B.sum() / U.sum() - .5 * corr(S0[U], S1[U]) - .5 * corr(I0[U], I1[U]), yaw, pitch, lum(I0, B) / lum(I1, B) if B.any() else 1))
-        return o
-    R = _pp_threads(one, [(k, p) for k in range(steps) for p in (0, 15, 30, 45)]); out = []
-    for r in zip(*R):
-        r = sorted(r); out.append([r[0], next(x for x in r if abs((x[1] - r[0][1] + math.pi) % (2 * math.pi) - math.pi) > .7)])
+    def corr(a, b, u):  # u 칸 안에서 채널마다 평균을 뺀 상관
+        n = add(u); a, b = ((x - (add(x * u) / n)[:, None, None]) * u for x in (a[None], b)); return add(a * b).sum(1) / (np.sqrt(add(a * a).sum(1) * add(b * b).sum(1)) + 1e-6)
+    for c, m in pics:
+        I0, M0 = _og_fit(c, m > .5, N); U, B = M0 | M1, M0 & M1; u = U[..., None].astype(np.float32); e = -2 * add(B) / add(U) - .5 * corr(_og_sal(I0, M0)[..., None], S1, u) - .5 * corr(I0, I1, u)
+        r = sorted(zip(e.tolist(), *A.T.tolist(), (lum(I0, B) / lum(I1, B)).tolist())); out.append([r[0], next(x for x in r if abs((x[1] - r[0][1] + math.pi) % (2 * math.pi) - math.pi) > .7)])
     return out
 
 
@@ -374,26 +395,22 @@ def _pv_camera(P, C, pic, mask, starts, N=64):
     """사진과 가장 잘 겹치는 카메라 (축 R, 거리 D, 초점 f, 가운데 cx cy; 사진 한 변이 1). 흐린 윤곽과 흐린 색을 함께 맞추는 가우스-뉴턴.
     돌려줌: (남은 차이, 카메라, 세로축으로 40도 돌렸을 때 나빠지는 정도: 0 에 가까우면 어느 쪽인지 알 수 없는 물건)"""
     import numpy as np
-    from scipy.ndimage import gaussian_filter
-    M0 = _pv_small(mask, N); C0 = _pv_small(pic * mask[..., None], N); ys, xs = np.nonzero(M0 > .5); mid = ((xs.min() + xs.max() + 1) / 2 / N, (ys.min() + ys.max() + 1) / 2 / N); size = max(np.ptp(xs), np.ptp(ys)) / N; soft = lambda I, s: gaussian_filter(I, (s, s, 0), truncate=2.5); T0 = np.dstack([C0, M0])
+    M0 = _pv_small(mask, N); C0 = _pv_small(pic * mask[..., None], N); ys, xs = np.nonzero(M0 > .5); mid = ((xs.min() + xs.max() + 1) / 2 / N, (ys.min() + ys.max() + 1) / 2 / N); size = max(np.ptp(xs), np.ptp(ys)) / N; T0 = np.dstack([C0, M0]); E = np.vstack([np.eye(7), -np.eye(7)])
 
     def look(R, D=2.2):  # 이 방향에서 사진의 물건 네모에 꽉 차게
         q = P @ R.T; w = 1 / (D - q[:, 2]); x, y = q[:, 0] * w, -q[:, 1] * w; f = size / max(np.ptp(x), np.ptp(y)); return R, D, f, mid[0] - f * (x.min() + x.max()) / 2, mid[1] - f * (y.min() + y.max()) / 2
 
-    def draw(c):
-        o = np.empty((N, N, 4), np.float32); _pv_c("splat", P, C, len(P), c[0].astype(np.float32).ravel(), *map(float, c[1:]), N, o); return o
-
-    def gap(c, T, s):
-        B = soft(draw(c), s); m = B[..., 3]; A = np.minimum(m, T[..., 3])[..., None]; g = (T[..., :3] * A).sum((0, 1)) / np.maximum((B[..., :3] * A).sum((0, 1)), 1); return np.concatenate([(m - T[..., 3]).ravel() * 1.5, ((B[..., :3] * g - T[..., :3]) / 112 * A ** .5).ravel()])
+    def gap(cs, s):  # 카메라마다: s 만큼 흐린 그림끼리의 차이 (윤곽 N*N, 색 N*N*3)
+        o = np.empty((len(cs), N * N * 4), np.float32); _pv_c("gaps", P, C, len(P), np.array([[*c[0].ravel(), *c[1:]] for c in cs], np.float32), len(cs), N, float(s), _pv_blur(T0, s, 2.5), o); return o
     best = None
     for yaw, pitch in starts:
         c = look(_pv_axes(yaw, pitch)); lam = .1
         for s, n, h in ((3.5, 5, 1.), (2., 5, 1.), (1.2, 4, .5)):
-            T = soft(T0, s); r = gap(c, T, s); e = float(r @ r)
+            r = gap([c], s)[0]; e = float((r * r).sum())
             for _ in range(n):
-                J = np.stack([(gap(_pv_move(c, np.eye(7)[i] * h), T, s) - gap(_pv_move(c, np.eye(7)[i] * -h), T, s)) / (2 * h) for i in range(7)], 1); A = J.T @ J; b = J.T @ r; e0 = e
+                J = gap([_pv_move(c, v * h) for v in E], s); J = (J[:7] - J[7:]) / (2 * h); A = np.einsum("ik,jk->ij", J, J); b = np.einsum("ik,k->i", J, r); e0 = e
                 for _ in range(4):
-                    w = np.linalg.solve(A + np.diag([.1, .1, .1, .05, .05, .05, 1.5]) + lam * np.diag(np.diag(A)), -b).clip(-3, 3); c2 = _pv_move(c, w); r2 = gap(c2, T, s); e2 = float(r2 @ r2)
+                    w = np.linalg.solve(A + np.diag([.1, .1, .1, .05, .05, .05, 1.5]) + lam * np.diag(np.diag(A)), -b).clip(-3, 3); c2 = _pv_move(c, w); r2 = gap([c2], s)[0]; e2 = float((r2 * r2).sum())
                     if e2 < e:
                         c, r, e, lam = c2, r2, e2, max(lam / 4, 1e-3); break
                     lam *= 4
@@ -401,16 +418,16 @@ def _pv_camera(P, C, pic, mask, starts, N=64):
                     break
         if best is None or e < best[0]:
             best = (e, c)
-    e, c = best; T = soft(T0, 1.5); g2 = lambda c: float((gap(c, T, 1.5) ** 2).sum() / M0.sum()); return e, c, min(g2(look(c[0] @ _pv_axes(math.radians(a), 0), c[1])) for a in (-40, 40)) - g2(c)
+    e, c = best; g = (gap([c] + [look(c[0] @ _pv_axes(math.radians(a), 0), c[1]) for a in (-40, 40)], 1.5) ** 2).sum(1) / M0.sum(); return e, c, float(g[1:].min() - g[0])
 
 
 def _pv_bend(G, Mg, C, Mc, lam=3., levels=(4, 2)):
     """모델 그림 G 의 칸 x 가 사진 C 의 x + w(x) 와 같은 곳이 되게 하는 부드러운 어긋남 w (칸). 안쪽은 색, 가장자리는 윤곽까지 거리로 맞춤. 돌려줌: w, 무늬가 맞는 정도(상관), 겹침"""
     import numpy as np
-    from scipy.ndimage import distance_transform_edt, gaussian_filter
-    W = None; blur = lambda I, s: gaussian_filter(I, (s, s, 0)); near = lambda m: tuple(distance_transform_edt(m, return_distances=False, return_indices=True))
+    from scipy.ndimage import distance_transform_edt
+    W = None; blur = _pv_blur; near = lambda m: tuple(distance_transform_edt(m, return_distances=False, return_indices=True))
     for lv in levels:
-        n = G.shape[0] // lv; mg, mc = _pv_small(Mg, n), _pv_small(Mc, n); on = gaussian_filter((mg > .5).astype(np.float32), 1) > .02; o1 = on[..., None].astype(np.float32); g, c = (blur((_pv_small(I * M[..., None], n) / np.maximum(m, .05)[..., None])[near(m <= .5)], 1) for I, M, m in ((G, Mg, mg), (C, Mc, mc)))  # 바깥은 가장 가까운 물체 색으로
+        n = G.shape[0] // lv; mg, mc = _pv_small(Mg, n), _pv_small(Mc, n); on = blur((mg > .5).astype(np.float32), 1) > .02; o1 = on[..., None].astype(np.float32); g, c = (blur((_pv_small(I * M[..., None], n) / np.maximum(m, .05)[..., None])[near(m <= .5)], 1) for I, M, m in ((G, Mg, mg), (C, Mc, mc)))  # 바깥은 가장 가까운 물체 색으로
         zg, zc = (np.clip(distance_transform_edt(m > .5) - distance_transform_edt(m <= .5), -6, 6) for m in (mg, mc)); W = np.zeros((n, n, 2), np.float32) if W is None else blur(np.repeat(np.repeat(W, last // lv, 0), last // lv, 1) * (last / lv), 1); last = lv
         yy, xx = np.mgrid[:n, :n].astype(np.float32); rim = np.exp(-(zg / 3) ** 2); D = np.dstack([c, np.gradient(c, axis=1), np.gradient(c, axis=0), zc, np.gradient(zc, axis=1), np.gradient(zc, axis=0)])
 
@@ -422,7 +439,7 @@ def _pv_bend(G, Mg, C, Mc, lam=3., levels=(4, 2)):
             a = (w * dx * dx).sum(2) + wz * zx * zx; b = (w * dy * dy).sum(2) + wz * zy * zy; m = (w * dx * dy).sum(2) + wz * zx * zy; k = -np.stack([(w * dx * r).sum(2) + wz * zx * rz, (w * dy * r).sum(2) + wz * zy * rz], -1) - lam * lap(W); x = np.empty((n, n, 2), np.float32); a, b, m, k = (np.ascontiguousarray(g, np.float32) for g in (a, b, m, k)); _pv_c("relax", a, b, m, on, float(lam), n, 60, k, x)
             W = (W + x.clip(-3, 3)) * o1; W *= np.minimum(1, .06 * n / np.maximum(np.linalg.norm(W, axis=2, keepdims=True), 1e-6))
     at = lambda I: _pv_small(_pp_sample(I, (xx + W[..., 0]).ravel(), (yy + W[..., 1]).ravel()).reshape(n, n), 64); L = np.array([.2126, .7152, .0722], np.float32); mw, mg = at(mc), _pv_small(mg, 64); s = mg > .5  # 점수는 늘 64 칸에서
-    hi = lambda l: gaussian_filter(l - gaussian_filter(l * s, 6) / np.maximum(gaussian_filter(s.astype(np.float32), 6), .05), 1)[s]
+    hi = lambda l: blur(l - blur(l * s, 6) / np.maximum(blur(s.astype(np.float32), 6), .05), 1)[s]
     return W[near(~on)], float(np.corrcoef(hi(np.log(_pv_small(g @ L, 64) + 24)), hi(np.log(at(c @ L) + 24)))[0, 1]), float(np.minimum(mw, mg).sum() / np.maximum(mw, mg).sum())
 
 
@@ -704,11 +721,11 @@ def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=
 def model(inp):
     raw = base64.b64decode(inp["image"].split(",")[-1])
     name = f"dobj_{uuid.uuid4().hex[:10]}.png"
-    Image.open(io.BytesIO(raw)).convert("RGB").save(f"/comfyui/input/{name}")
+    Image.open(io.BytesIO(raw)).convert("RGB").save(f"/comfyui/input/{name}", compress_level=1)
     views = []
     for i, v in enumerate((inp.get("views") or [])[:3]):
         views.append(f"{name[:-4]}_v{i}.png")
-        Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}")
+        Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}", compress_level=1)
     f35 = inp.get("f35"); f35 = float(f35) if isinstance(f35, (int, float)) and 8 <= f35 <= 600 else 0.0
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
     tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else None
@@ -876,9 +893,9 @@ def _run(job):
         elif mode == "images":
             yield from images(inp)
         elif mode == "model":
-            yield from model(inp)
+            yield from at_once(job, model(inp))
         elif mode == "scene":
-            yield from scene(inp)
+            yield from at_once(job, scene(inp))
         else:
             raise ValueError(f"모르는 mode: {mode}")
         yield {"type": "end"}

@@ -1,4 +1,4 @@
-/* Dominion Object: 사진 맞춰 입히기(handler.py 의 _pv_*, photo_paint)에서 칸마다 도는 무거운 부분. numpy 로 4초 걸리던 것을 0.3초로.
+/* Dominion Object: 사진 맞춰 입히기(handler.py 의 _pv_*, photo_paint)와 텍스처 굽기(custom_nodes/dobj_fix.py 의 raster)에서 칸마다 도는 무거운 부분.
    만들기: python -m ziglang cc -target x86_64-linux-gnu.2.28 -mcpu=x86_64_v3 -O3 -shared -o bin/paint.so native/paint.c
    줄(y0~y1)로 나눠 여러 갈래에서 동시에 부른다 (ctypes 는 부르는 동안 GIL 을 놓음). 그림은 모두 float, 칸 가운데가 정수 자리 */
 #include <math.h>
@@ -62,6 +62,13 @@ API void draw(const float *xy, const float *z, const float *uv, const int32_t *F
     look(tex, H, W, 3, (p[0] * a + q[0] * b + r[0] * c) * W - .5f, (p[1] * a + q[1] * b + r[1] * c) * H - .5f, G + 3 * j); }
 }
 
+/* 펼친 그림(W x W)의 칸마다 어느 삼각형의 어디인가 (겹치면 앞 번호). T 는 -1 로 채워서 넘김, B: 세 꼭짓점의 몫 */
+API void raster(const float *UV, const int32_t *F, int nf, int W, int y0, int y1, int32_t *T, float *B) {
+  Tri t; float a, b, c;
+  for (int i = 0; i < nf; i++) { const int32_t *f = F + 3 * i; float q[3][2]; for (int k = 0; k < 3; k++) { q[k][0] = UV[2 * f[k]] * W; q[k][1] = UV[2 * f[k] + 1] * W; } if (!tri(q[0], q[1], q[2], W, y0, y1, &t)) continue;
+    for (int y = t.y0; y <= t.y1; y++) for (int x = t.x0; x <= t.x1; x++) { size_t j = (size_t)y * W + x; if (T[j] < 0 && hit(&t, x, y, &a, &b, &c) && mn(a, mn(b, c)) >= -1e-6f) { T[j] = i; B[3 * j] = a; B[3 * j + 1] = b; B[3 * j + 2] = c; } } }
+}
+
 /* 사진들이 이 점(자리 p, 법선 n; 물건 기준)을 얼마나 잘 봤나. 돌려줌: 믿을 만한 정도. at: 모델 그림에서의 자리, sc: 고를 때 점수 */
 static inline float seen(const View *v, const float *p, const float *n, float *at, float *sc) {
   const float *A = v->A; float x = p[0] * A[0] + p[1] * A[3] + p[2] * A[6], y = p[0] * A[1] + p[1] * A[4] + p[2] * A[7], w = p[0] * A[2] + p[1] * A[5] + p[2] * A[8], nx = n[0] * A[0] + n[1] * A[3] + n[2] * A[6], ny = n[0] * A[1] + n[1] * A[4] + n[2] * A[7], nz = n[0] * A[2] + n[1] * A[5] + n[2] * A[8];
@@ -100,11 +107,45 @@ API void inside(const float *m, int R, float th, float *d) {
   for (int y = 0; y < R; y++) for (int x = 0; x < R; x++) { float *p = d + (size_t)y * R + x, v = *p; if (x) v = mn(v, p[-1] + 1); if (y) { v = mn(v, p[-R] + 1); if (x) v = mn(v, p[-R - 1] + 1.4142f); if (x < R - 1) v = mn(v, p[-R + 1] + 1.4142f); } *p = v; }
   for (int y = R - 1; y >= 0; y--) for (int x = R - 1; x >= 0; x--) { float *p = d + (size_t)y * R + x, v = *p; if (x < R - 1) v = mn(v, p[1] + 1); if (y < R - 1) { v = mn(v, p[R] + 1); if (x < R - 1) v = mn(v, p[R + 1] + 1.4142f); if (x) v = mn(v, p[R - 1] + 1.4142f); } *p = v; }
 }
-/* 점들을 카메라로 찍음 (칸마다 가장 가까운 점): N x N x 4 (색 3, 있음 1) */
-API void splat(const float *P, const float *C, int n, const float *A, float D, float f, float cx, float cy, int N, float *o) {
-  float *z = malloc(sizeof(float) * N * N); int32_t *t = malloc(sizeof(int32_t) * N * N); for (int i = 0; i < N * N; i++) { z[i] = -1e9f; t[i] = -1; }
+/* 가우시안 흐리기 (scipy gaussian_filter 와 같은 값: 가장자리는 거울, cut * s 칸까지). I, o: n x n x c */
+static inline int mir(int i, int n) { i = i < 0 ? -1 - i : i; i %= 2 * n; return i < n ? i : 2 * n - 1 - i; }
+API void blur(const float *I, int n, int c, float s, float cut, float *o) {
+  int r = (int)(cut * s + .5f), W = n * c; float *w = malloc(sizeof(float) * (r + 1 + W + (n + 2 * r) * c)), *t = w + r + 1, *p = t + W, sum = 0;
+  for (int k = 0; k <= r; k++) { w[k] = expf(-.5f * k * k / (s * s)); sum += k ? 2 * w[k] : w[k]; }
+  for (int k = 0; k <= r; k++) w[k] /= sum;
+  for (int y = 0; y < n; y++) { const float *m = I + (size_t)y * W; float *q = o + (size_t)y * W; for (int i = 0; i < W; i++) t[i] = m[i] * w[0];
+    for (int k = 1; k <= r; k++) { const float *a = I + (size_t)mir(y - k, n) * W, *b = I + (size_t)mir(y + k, n) * W; float g = w[k]; for (int i = 0; i < W; i++) t[i] += g * (a[i] + b[i]); }
+    for (int x = -r; x < n + r; x++) for (int a = 0; a < c; a++) p[(x + r) * c + a] = t[mir(x, n) * c + a];
+    m = p + r * c; for (int i = 0; i < W; i++) q[i] = m[i] * w[0];
+    for (int k = 1; k <= r; k++) { const float *a = m - k * c, *b = m + k * c; float g = w[k]; for (int i = 0; i < W; i++) q[i] += g * (a[i] + b[i]); } }
+  free(w);
+}
+/* 점들을 카메라(수 13개: 축 9, 거리, 초점, 가운데 2)로 찍음 (칸마다 가장 가까운 점): N x N x 4 (색 3, 있음 1). z, t: N x N 작업장 */
+static void splat(const float *P, const float *C, int n, const float *A, int N, float *z, int32_t *t, float *o) {
+  float D = A[9], f = A[10], cx = A[11], cy = A[12]; for (int i = 0; i < N * N; i++) { z[i] = -1e9f; t[i] = -1; }
   for (int i = 0; i < n; i++) { const float *p = P + 3 * i; float x = p[0] * A[0] + p[1] * A[1] + p[2] * A[2], y = p[0] * A[3] + p[1] * A[4] + p[2] * A[5], w = p[0] * A[6] + p[1] * A[7] + p[2] * A[8], k = f / (D - w), u = (cx + x * k) * N, v = (cy - y * k) * N; if (!(u >= 0 && u < N && v >= 0 && v < N)) continue; int j = (int)v * N + (int)u; if (w > z[j]) { z[j] = w; t[j] = i; } }
-  for (int i = 0; i < N * N; i++) { for (int a = 0; a < 3; a++) o[4 * i + a] = t[i] < 0 ? 0 : C[3 * t[i] + a]; o[4 * i + 3] = t[i] >= 0; } free(z); free(t);
+  for (int i = 0; i < N * N; i++) { for (int a = 0; a < 3; a++) o[4 * i + a] = t[i] < 0 ? 0 : C[3 * t[i] + a]; o[4 * i + 3] = t[i] >= 0; }
+}
+/* 카메라 nc 개로 찍어 s 만큼 흐린 그림이 사진 T(같이 흐린 색 3, 윤곽 1)와 얼마나 다른가. o: 카메라마다 윤곽 차이 N*N, 색 차이 N*N*3 (밝기·색조 차이는 한 값으로 맞춘 뒤) */
+API void gaps(const float *P, const float *C, int n, const float *cam, int nc, int N, float s, const float *T, float *o) {
+  int m = N * N; float *z = malloc(sizeof(float) * m * 10), *a = z + 2 * m, *b = a + 4 * m;
+  for (int k = 0; k < nc; k++, o += 4 * m) { double t[3] = {0}, q[3] = {0}; splat(P, C, n, cam + 13 * k, N, z, (int32_t *)z + m, a); blur(a, N, 4, s, 2.5f, b);
+    for (int i = 0; i < m; i++) { float w = mn(b[4 * i + 3], T[4 * i + 3]); for (int j = 0; j < 3; j++) { t[j] += T[4 * i + j] * w; q[j] += b[4 * i + j] * w; } }
+    for (int j = 0; j < 3; j++) t[j] /= q[j] > 1 ? q[j] : 1;
+    for (int i = 0; i < m; i++) { float w = mn(b[4 * i + 3], T[4 * i + 3]); w = sqrtf(mx(w, 0)) / 112; o[i] = (b[4 * i + 3] - T[4 * i + 3]) * 1.5f; for (int j = 0; j < 3; j++) o[m + 3 * i + j] = (b[4 * i + j] * (float)t[j] - T[4 * i + j]) * w; } }
+  free(z);
+}
+/* 세로축 yaw, 기울기 pitch(ang 에 둘씩)로 돌린 작은 그림 k0~k1: 보통 사진 거리, 긴 변이 .9 N 이 되게 가운데에(_og_fit 과 같은 자리). 2 x 2 로 잘게 찍어 평균. o: N x N x 4 (색 3, 있음 1) */
+API void turns(const float *P, const float *C, int n, const float *ang, int N, int k0, int k1, float *o) {
+  int S = 2 * N; float *q = malloc(sizeof(float) * (3 * n + 2 * S * S)), *z = q + 3 * n; int32_t *t = (int32_t *)z + S * S;
+  for (int k = k0; k < k1; k++) { float c = cosf(ang[2 * k]), s = sinf(ang[2 * k]), a = cosf(ang[2 * k + 1]), b = sinf(ang[2 * k + 1]), lx = 1e9f, hx = -1e9f, ly = 1e9f, hy = -1e9f, *g = o + (size_t)k * N * N * 4;
+    for (int i = 0; i < n; i++) { const float *p = P + 3 * i; float x = p[0] * c + p[2] * s, w = p[2] * c - p[0] * s, y = p[1] * a - w * b; w = p[1] * b + w * a; float f = 2 / (2 - w); x *= f; y *= f; q[3 * i] = x; q[3 * i + 1] = y; q[3 * i + 2] = w; lx = mn(lx, x); hx = mx(hx, x); ly = mn(ly, y); hy = mx(hy, y); }
+    float wx = mx(hx - lx, 1e-6f), wy = mx(hy - ly, 1e-6f), r = .9f * N / mx(wx, wy); int cw = (int)mx(1, rintf(wx * r)), ch = (int)mx(1, rintf(wy * r)); float ox = (N - cw) / 2 * 2, oy = (N - ch) / 2 * 2, kx = 2 * cw / wx, ky = 2 * ch / wy;
+    for (int i = 0; i < S * S; i++) { z[i] = -1e9f; t[i] = -1; }
+    for (int i = 0; i < n; i++) { int u = (int)(ox + mn((q[3 * i] - lx) * kx, 2 * cw - .001f)), v = (int)(oy + mn((hy - q[3 * i + 1]) * ky, 2 * ch - .001f)), j = v * S + u; if (q[3 * i + 2] > z[j]) { z[j] = q[3 * i + 2]; t[j] = i; } }
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) { float l[3] = {0}, *e = g + 4 * (y * N + x); int m = 0; for (int i = 0; i < 4; i++) { int j = t[(2 * y + i / 2) * S + 2 * x + i % 2]; if (j < 0) continue; m++; for (int h = 0; h < 3; h++) l[h] += C[3 * j + h]; }
+      e[3] = m > 1; for (int h = 0; h < 3; h++) e[h] = m > 1 ? l[h] / m : 0; } }
+  free(q);
 }
 /* 부드러운 어긋남 풀기: 칸마다 [a m; m b] w + lam * (이웃과의 차이) = k 를 켤레기울기로. on: 물체 칸, k: n x n x 2 (바뀜), x: 답 */
 API void relax(const float *a, const float *b, const float *m, const uint8_t *on, float lam, int n, int its, float *k, float *x) {

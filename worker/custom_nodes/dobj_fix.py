@@ -1,8 +1,9 @@
-# Dominion Object 작은 고침 두 가지와 화각 재기 노드 (ComfyUI 가 켜질 때 읽음)
+# Dominion Object 작은 고침들과 우리 노드들 (ComfyUI 가 켜질 때 읽음)
 # 1) torch 2.11+cu130 (cuDNN 9.19) 에서 Qwen3 글 생성(마스크 있는 주의 계산)이 cuDNN 주의 경로로 가면
 #    "No valid execution plans built" 로 죽는다. ComfyUI 의 SDPA 순서에서 cuDNN 만 뺀다.
 # 2) 서버리스 컨테이너는 CPU 가 224개로 보이지만 실제 몫(cgroup)은 그보다 훨씬 적다. scipy 등이 224개 스레드를 띄우면
 #    몫을 넘겨 멈칫거려 텍스처 굽기가 2초 -> 25초로 느려진다. start.sh 가 넘긴 몫(DOBJ_CPUS)을 CPU 수로 알려 준다.
+# 3) ComfyUI 의 모양 정리·굽기 노드에서 되풀이하거나 돌아가는 일 줄이기 (한 번에 4초 안팎, 결과는 같음): _Jpeg, _remesh, _raster
 import os
 import comfy.ops
 from torch.nn.attention import SDPBackend
@@ -12,6 +13,54 @@ if isinstance(getattr(comfy.ops, "SDPA_BACKEND_PRIORITY", None), list):
 _n = int(os.environ.get("DOBJ_CPUS") or 0)
 if _n > 0:
     os.cpu_count = lambda: _n
+
+
+class _Jpeg:  # GLB 에 넣을 텍스처(2048 세 장)를 PNG 로 눌렀다가 handler.py 가 풀어 JPEG 로 바꾸는 데 2초: save_glb 에 그림 대신 이것을 넘겨 처음부터 JPEG 로 (파일 안의 형식 이름은 handler.py 의 glb_jpeg 가 고침)
+    def __init__(self, im):
+        self.im = im
+
+    def save(self, f, **_):
+        self.im.save(f, "JPEG", quality=88, optimize=True)
+
+
+def _save_glb(old, *a, **k):
+    return old(*a, **{n: _Jpeg(v) if n.endswith("_image") and v is not None else v for n, v in k.items()})
+
+
+def _remesh(old, v, f, smooth_iters=0, _last=[], **k):
+    """면을 줄일 모양과 요철용 모양은 다듬는 횟수(smooth_iters)만 다르다: 다시 짜기는 한 번만 하고 다듬기만 따로"""
+    import torch
+    from comfy_extras.mesh3d.postprocess.remesh import _taubin_smooth
+    same = lambda a, b: torch.is_tensor(b) and a.shape == b.shape and torch.equal(a, b) if torch.is_tensor(a) else not torch.is_tensor(b) and a == b
+    key = dict(k, v=v, f=f); hit = _last and _last[0].keys() == key.keys() and all(same(key[n], _last[0][n]) for n in key)
+    r = _last[1] if hit else old(v, f, smooth_iters=0, **k); _last[:] = [] if hit else [key, r]
+    return (_taubin_smooth(r[0], r[1], iters=int(smooth_iters)), *r[1:])
+
+
+SO = os.environ.get("DOBJ_DIR", "/runpod-volume/dobj") + "/bin/paint.so"  # native/paint.c
+
+
+def _raster(old, faces, uvs, size):
+    """펼친 그림의 칸마다 어느 삼각형의 어디인가: GPU 로 조각 1024개를 돌며 1초 넘게 걸리는 것을 CPU 로 0.1초에 (색과 요철을 구울 때 한 번씩 부름)"""
+    try:
+        import ctypes, shutil, tempfile, torch, numpy as np, comfy.model_management as mm
+        from concurrent.futures import ThreadPoolExecutor
+        if not hasattr(_raster, "f"):
+            assert " avx2 " in open("/proc/cpuinfo").read(), "AVX2 없음"; h, p = tempfile.mkstemp("-paint.so"); os.close(h); shutil.copyfile(SO, p); _raster.f = ctypes.CDLL(p).raster  # 배포하며 볼륨의 파일을 바꿔도 안 죽게 복사본을 염
+        W = int(size); F, U, T, B = np.ascontiguousarray(faces, np.int32), np.ascontiguousarray(uvs, np.float32), np.full((W, W), -1, np.int32), np.zeros((W, W, 3), np.float32); q = [ctypes.c_void_p(a.ctypes.data) for a in (U, F, T, B)]; cut = np.linspace(0, W, 17).astype(int).tolist()
+        with ThreadPoolExecutor(8) as ex:
+            list(ex.map(lambda k: _raster.f(q[0], q[1], len(F), W, cut[k], cut[k + 1], q[2], q[3]), range(16)))
+        T = torch.from_numpy(T).to(mm.get_torch_device()); return T.clamp(min=0).long(), torch.from_numpy(B).to(T.device), T >= 0
+    except Exception as e:
+        print("dobj_fix raster", type(e).__name__, str(e)[:200]); return old(faces, uvs, size)
+
+
+for _node, _name, _new in (("MeshToFile3D", "save_glb", _save_glb), ("RemeshMesh", "remesh_narrow_band_dc", _remesh), ("BakeTextureFromVoxel", "_rasterize_uv_barycentric", _raster)):
+    try:  # ComfyUI 는 이 파일들을 다른 모듈 이름으로 읽어서, 노드가 실제로 쓰는 쪽의 함수를 바꿔 끼운다
+        import nodes, functools
+        _g = nodes.NODE_CLASS_MAPPINGS[_node].execute.__func__.__globals__; _g[_name] = functools.partial(_new, _g[_name])
+    except Exception as e:  # ComfyUI 가 바뀌어 못 끼우면 하던 대로
+        print("dobj_fix", _name, type(e).__name__, str(e)[:200])
 
 
 class DobjFov:
