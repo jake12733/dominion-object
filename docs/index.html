@@ -13,6 +13,10 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&display=swap">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="D.Object">
+<script>
+// 3D 보기를 화면 화소의 두 배로 그림 (배율 1 모니터에서도 글씨·이음새가 또렷하게). 대리석 배경은 원래 배율(trueDpr)로
+{ const d = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio'); window.trueDpr = devicePixelRatio; if (d?.get) Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => Math.max(2, d.get.call(window)) }); }
+</script>
 <script type="module" src="https://cdn.jsdelivr.net/npm/@google/model-viewer@4.0.0/dist/model-viewer.min.js"></script>
 <style>
 /* Dominion 테마 (Dominion 첫 화면 index.html 의 :root 값과 같음): 메탈 블랙 + 메탈 골드, 움직이는 검은 대리석(marble.js), Cinzel 글자 */
@@ -425,7 +429,12 @@ addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = 
 $('#install').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('#install').classList.add('hide'); };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 // 서버가 보내는 GLB 는 모양 데이터를 meshopt 로 줄여 온다 (16MB -> 6MB). 보기 화면에 풀기 도구 위치를 알려 준다
-customElements.whenDefined('model-viewer').then(() => { customElements.get('model-viewer').meshoptDecoderLocation = 'https://cdn.jsdelivr.net/npm/meshoptimizer@0.22.0/meshopt_decoder.js'; });
+customElements.whenDefined('model-viewer').then(() => { const M = customElements.get('model-viewer'); M.meshoptDecoderLocation = 'https://cdn.jsdelivr.net/npm/meshoptimizer@0.22.0/meshopt_decoder.js';
+  M.minimumRenderScale = Math.min(1, 2 / devicePixelRatio); }); // 화면이 조금만 느려져도 절반 해상도로 낮춰 흐려지던 것(기본 0.5)을 막음
+$('#mv').addEventListener('load', () => { // 비스듬히 보이는 면의 무늬가 뭉개지지 않게 (기본 4 -> 16)
+  const m = $('#mv'), s = m[Object.getOwnPropertySymbols(m).find((k) => k.description === 'scene')];
+  s?.traverse?.((o) => { for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) { const t = o.material?.[k]; if (t && t.anisotropy < 16) { t.anisotropy = 16; t.needsUpdate = true; } } }); s?.queueRender?.();
+});
 // 3D 보기가 화면에 있는 동안은 대리석 배경을 멈춰 그래픽카드를 모델에 씀 (폰 배터리)
 new IntersectionObserver(([e]) => { window.MARBLE_PAUSE = e.isIntersecting; }).observe($('#mv'));
 </script>
