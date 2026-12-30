@@ -333,7 +333,7 @@ def _og_crop_mask(png):
 
 
 def orient_yaw(glb, crop_png, steps=36, N=32):
-    """사진이 본 쪽을 +Z 로 돌릴 Y축 각도(라디안)와 확신(1등과 반대쪽 1등의 점수 차)"""
+    """사진이 본 쪽을 +Z 로 돌릴 Y축 각도(라디안), 확신(1등과 반대쪽 1등의 점수 차), 사진만큼 밝히려면 곱할 값(1~2.5)"""
     import numpy as np
     j, binc = _og_glb(glb); P, C = _og_points(j, binc, 60000); P = P - (P.min(0) + P.max(0)) / 2; P /= np.ptp(P, 0).max(); im, m = _og_crop_mask(crop_png)
     I0, M0 = _og_fit(im, m, N)
@@ -347,10 +347,19 @@ def orient_yaw(glb, crop_png, steps=36, N=32):
         yaw = 2 * math.pi * k / steps
         for pitch in (0, 15, 30, 45):
             I1, M1 = _og_render(P, C, yaw, math.radians(pitch), N); U = M0 | M1
-            res.append((-2 * (M0 & M1).sum() / U.sum() - 0.5 * corr(S0[U], _og_sal(I1, M1)[U]) - 0.5 * corr(I0[U], I1[U]), yaw))
+            res.append((-2 * (M0 & M1).sum() / U.sum() - 0.5 * corr(S0[U], _og_sal(I1, M1)[U]) - 0.5 * corr(I0[U], I1[U]), yaw, pitch))
     res.sort(); best = res[0]
-    opp = min(s for s, y in res if abs(((y - best[1] + math.pi) % (2 * math.pi)) - math.pi) > math.pi / 2)
-    return best[1], opp - best[0]
+    opp = min(s for s, y, _ in res if abs(((y - best[1] + math.pi) % (2 * math.pi)) - math.pi) > math.pi / 2)
+    I1, M1 = _og_render(P, C, best[1], math.radians(best[2]), N); B = M0 & M1; a, b = (float(I[B].mean(0) @ [.2126, .7152, .0722]) + 24 for I in (I0, I1))
+    return best[1], opp - best[0], min(2.5, max(1.0, a / b))
+
+
+def brighten(glb, k):
+    """기본 색 그림만 k 배 밝힘 (photo_paint 와 같은 식). TRELLIS.2 여러 장 결과는 사진보다 어두울 때가 많음(심하면 40%).
+    사진보다 밝은 것은 그대로 둠: 사진에는 그늘이 섞여 있어 맞춰 어둡게 하면 원래 색에서 멀어짐 (정답 스캔 12개로 잼)"""
+    import numpy as np
+    j, binc = _og_glb(glb); pr = j["meshes"][0]["primitives"][0]; i = j["textures"][j["materials"][pr.get("material", 0)]["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]; v = j["bufferViews"][j["images"][i]["bufferView"]]; o = v.get("byteOffset", 0)
+    return glb_set_images(glb, {i: (np.asarray(Image.open(io.BytesIO(binc[o:o + v["byteLength"]])).convert("RGB"), np.float32) + 24) * k - 24})
 
 
 def rotate_glb(b, q):
@@ -646,8 +655,8 @@ def model(inp):
     elif extra and extra.get("crop"):
         yield {"type": "stage", "name": "앞면 맞추는 중"}
         try:
-            t2 = time.time(); yaw, conf = orient_yaw(glb, extra["crop"]); yaw -= 0 if want else math.pi / 2; glb = rotate_glb(glb, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)])
-            orient = {"yaw": round(math.degrees(yaw)) % 360, "conf": round(float(conf), 3), "secs": round(time.time() - t2, 2)}
+            t2 = time.time(); yaw, conf, gain = orient_yaw(glb, extra["crop"]); yaw -= 0 if want else math.pi / 2; glb = rotate_glb(glb, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)])
+            orient = {"yaw": round(math.degrees(yaw)) % 360, "conf": round(float(conf), 3), "gain": round(gain, 2)}; glb = brighten(glb, gain) if gain > 1.02 else glb; orient["secs"] = round(time.time() - t2, 2)
         except Exception as e:
             orient = {"error": str(e)[:200]}
     packed = False
