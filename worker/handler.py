@@ -60,10 +60,11 @@ STAGES = {"192": "배경 지우는 중", "56": "모양 파악 중", "3": "뼈대
 _Q = dict(tex=2048, sign="solid", smooth=20, fill=5, ao=False, padding=8)
 # 세밀화·색 걸음 수와 요철용 모양(hi)을 줄여도 정답 스캔과 견준 모양 오차가 같음 (2026-12-30, A40: 사진 1장 57 -> 41초, 3장 92 -> 57초, 오차 0.92 -> 0.94%)
 _FAST = dict(_Q, res=1024, remesh=512, hi=512, faces=150000, steps=(12, 12, 5, 6))
-QUALITY = {"fast": _FAST, "high": dict(_Q, res=1536, remesh=768, faces=300000, steps=(12, 20, 12, 12)),
+# 고품질도 모양은 1024 로: 1536 은 정답 스캔 9개에서 모양 오차가 같은데(1.07%) 시간만 3~5배이고(통통한 물건은 A40 에서 5분) 색이 틀어지기도 함. 대신 사진을 4096 텍스처에 입혀(up) 글씨·무늬가 또렷함
+QUALITY = {"fast": _FAST, "high": dict(_Q, res=1024, remesh=768, hi=1024, faces=300000, steps=(12, 12, 8, 8), up=2),
            "pro": dict(_FAST, faces=65000)}  # 장난감용 (펫스타웨이 본섭 한도: 삼각형 10만, 모양 4MB)
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
-        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float, "fov": float, "hi": int, "pick": int}
+        "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float, "fov": float, "hi": int, "pick": int, "full": int, "up": int}
 # 사진 1장(Pixal3D)에서만 (2026-12-30, 물건 8개로 정함). hard: 윤곽을 딱 자름(흐린 테두리가 귀 뒤 검은 얼룩이 됨), blur: 모양 만들 때만 사진을 뭉갬(털·천 무늬가 울퉁불퉁 새겨지지 않게)
 PX = dict(hard=0.9, blur=3)
 
@@ -440,7 +441,7 @@ def _pv_bend(G, Mg, C, Mc, lam=3., levels=(4, 2)):
             W = (W + x.clip(-3, 3)) * o1; W *= np.minimum(1, .06 * n / np.maximum(np.linalg.norm(W, axis=2, keepdims=True), 1e-6))
     at = lambda I: _pv_small(_pp_sample(I, (xx + W[..., 0]).ravel(), (yy + W[..., 1]).ravel()).reshape(n, n), 64); L = np.array([.2126, .7152, .0722], np.float32); mw, mg = at(mc), _pv_small(mg, 64); s = mg > .5  # 점수는 늘 64 칸에서
     hi = lambda l: blur(l - blur(l * s, 6) / np.maximum(blur(s.astype(np.float32), 6), .05), 1)[s]
-    return W[near(~on)], float(np.corrcoef(hi(np.log(_pv_small(g @ L, 64) + 24)), hi(np.log(at(c @ L) + 24)))[0, 1]), float(np.minimum(mw, mg).sum() / np.maximum(mw, mg).sum())
+    return W[near(~on)], float(np.nan_to_num(np.corrcoef(hi(np.log(_pv_small(g @ L, 64) + 24)), hi(np.log(at(c @ L) + 24)))[0, 1])), float(np.minimum(mw, mg).sum() / np.maximum(mw, mg).sum())
 
 
 def _pv_refit(cam, Z, w):
@@ -520,13 +521,14 @@ def _pv_spread(F, n, known, val, k=.001):
     out[u] = np.stack(_pp_threads(lambda c: cg(M, B[:, c], rtol=3e-3, maxiter=300, M=D)[0], range(3)), 1); return out
 
 
-def photo_paint(glb, m, shots, q=90, flat=.6, R=1024):
+def photo_paint(glb, m, shots, q=90, flat=.6, R=1024, up=1):
     """보이는 면에 사진 색을 그대로 입힘. shots: [dict(pic 0~255, mask 0~1, cam, warp)] 첫째가 앞 사진(가장 믿음).
     안 보이는 면은 만들어진 색을 '비슷한 색이 사진에서 어떻게 보였나'로 맞추고, 경계의 남은 차이는 그물을 따라 옅게 퍼뜨림.
-    뒤·옆 사진은 조명이 달라서 앞 사진에 맞게 밝기·색조를 한 값으로 고침. 사진에는 이미 명암이 있으니 그 면의 요철은 flat 만큼 눕힘"""
+    뒤·옆 사진은 조명이 달라서 앞 사진에 맞게 밝기·색조를 한 값으로 고침. 사진에는 이미 명암이 있으니 그 면의 요철은 flat 만큼 눕힘.
+    up: 바탕색 텍스처를 몇 배로 키워 입히나 (사진이 텍스처보다 또렷함)"""
     import numpy as np
     from scipy.ndimage import gaussian_filter, maximum_filter, minimum_filter
-    f32 = np.float32; E = f32(24); P, N, UV, F, tex = (m[k] for k in ("Q", "N", "UV", "F", "tex")); H, W = tex.shape[:2]; _, first, inv = np.unique(np.round((P - P.min(0)) * 50000).astype(np.int64) @ [1 << 40, 1 << 20, 1], return_index=True, return_inverse=True)
+    f32 = np.float32; E = f32(24); P, N, UV, F, tex = (m[k] for k in ("Q", "N", "UV", "F", "tex")); H, W = tex.shape[:2]; tb = _pv_small(tex, W // 8) if H == W else tex; _, first, inv = np.unique(np.round((P - P.min(0)) * 50000).astype(np.int64) @ [1 << 40, 1 << 20, 1], return_index=True, return_inverse=True)
     FW = inv[F]; Pw = P[first]; Nw = np.stack([np.bincount(inv, N[:, i], len(Pw)) for i in range(3)], 1).astype(f32); n = len(Pw)  # 이음매에서 갈라진 꼭짓점을 하나로 본 그물
 
     def ready(s):
@@ -549,15 +551,17 @@ def photo_paint(glb, m, shots, q=90, flat=.6, R=1024):
         k = v["w"] > .5
         if T and k.sum() > 200:
             v["gain"] = np.median(T(v["col"][k]) - v["ratio"][k], 0).astype(f32).clip(-.8, .8); v["view"].gain[:] = np.exp(v["gain"]).tolist()
-    win = np.stack([v["sc"] for v in L]).argmax(0); known = np.stack([v["w"] for v in L]).max(0) > .5; tb = _pv_small(tex, W // 8) if H == W else tex; uv = UV[first]; col = _pp_sample(tb, uv[:, 0] * tb.shape[1] - f32(.5), uv[:, 1] * tb.shape[0] - f32(.5)); X = np.zeros((n, 3), f32)
+    win = np.stack([v["sc"] for v in L]).argmax(0); known = np.stack([v["w"] for v in L]).max(0) > .5; uv = UV[first]; col = _pp_sample(tb, uv[:, 0] * tb.shape[1] - f32(.5), uv[:, 1] * tb.shape[0] - f32(.5)); X = np.zeros((n, 3), f32)
     for i, v in enumerate(L):
         k = known & (win == i); X[k] = v["ratio"][k] + v["gain"]; col[k] = v["col"][k]
     if known.sum() > 200:
         base = _pv_table(col[known], X[known])(col); X = base + _pv_spread(FW, n, known, np.where(known[:, None], X - base, 0))
+    if up > 1:
+        H, W = H * up, W * up; tex = np.asarray(Image.fromarray(tex.astype(np.uint8)).resize((W, H), Image.BICUBIC), f32)
     X = np.ascontiguousarray(X[inv], f32); out = tex.copy(); wm = np.full((H, W), -1, f32); good = sum(_pv_c("bake", UV, F, len(F), P, N, X, tex, H, W, (_PvView * len(L))(*[v["view"] for v in L]), len(L), "rows", out, wm, rows=H)); all_ = int((wm >= 0).sum())
-    _pv_c("bleed", out, wm, H, W, 23); new = {m["kt"]: out}  # 조각 바깥 여백 (작게 볼 때 이음매에 옛 색이 비치지 않게)
+    _pv_c("bleed", out, wm, H, W, 23 * up); new = {m["kt"]: out}  # 조각 바깥 여백 (작게 볼 때 이음매에 옛 색이 비치지 않게)
     if m["nm"] is not None and flat:
-        g = wm.clip(0)[..., None] * f32(flat); new[m["kn"]] = m["nm"] * (1 - g) + np.array([128, 128, 255], f32) * g
+        g = _pv_small(wm.clip(0), len(m["nm"]))[..., None] * f32(flat); new[m["kn"]] = m["nm"] * (1 - g) + np.array([128, 128, 255], f32) * g
     return glb_set_images(glb, new, q), dict(iou=[v["iou"] for v in L], covered=round(good / max(1, all_), 3), tone=[round(float(k), 2) for k in np.exp(np.median(X, 0))])
 
 
@@ -666,8 +670,9 @@ def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=
         wf[f"6{i}4"] = {"class_type": "ConditioningCombine", "inputs": {"conditioning_1": pos, "conditioning_2": [d, 0]}}
         pos = [f"6{i}4", 0]
     wf["3"]["inputs"]["positive"] = wf["91"]["inputs"]["positive"] = pos
-    if views and not px:  # 뼈대·모양은 매 걸음 모든 사진을 셈해 평균하는 대신 걸음마다 한 장씩 번갈아: 정답 스캔 22개에서 뼈대가 더 정확하고 모양 계산이 절반. 색 단계는 평균 그대로 (번갈아 쓰면 뒤쪽 색이 탁해짐)
-        wf["41"] = {"class_type": "DobjTurns", "inputs": {"model": ["40", 0]}}; wf["199"]["inputs"]["model"] = wf["279"]["inputs"]["model"] = ["41", 0]
+    if views and not px:  # 뼈대·모양은 매 걸음 모든 사진을 셈해 평균하는 대신 걸음마다 한 장씩 번갈아: 정답 스캔 22개에서 뼈대가 더 정확하고 모양 계산이 절반. 색 단계는 처음 몇 걸음(full)만 평균 (처음부터 번갈아 쓰면 뒤쪽 색이 탁해짐)
+        for k, full in (("41", 0), ("42", q.get("full", 2))): wf[k] = {"class_type": "DobjTurns", "inputs": {"model": ["40", 0], "full": full}}
+        wf["199"]["inputs"]["model"] = wf["279"]["inputs"]["model"] = ["41", 0]; wf["12"]["inputs"]["model"] = ["42", 0]
     wf["288"]["inputs"]["value"] = q["tex"]; wf["224"]["inputs"]["resolution"] = q["tex"]
     if os.path.exists(CU130):  # 요철(노멀맵)을 덜 뭉갠 고해상도 모양에서 굽는다: 자판 틈·이음새가 또렷해짐 (+1~4초)
         wf["500"] = {"class_type": "RemeshMesh", "inputs": dict(wf["241"]["inputs"], resolution=q.get("hi", q["res"]), smooth_iters=2)}
@@ -709,7 +714,7 @@ def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=
         else:
             if pics:
                 import numpy as np
-                extra["pics"] = []
+                extra.update(pics=[], up=max(1, min(2, q.get("up", 1))))
                 for f in pics:
                     with np.load(f) as z:
                         extra["pics"].append((z["pic"].astype(np.float32), np.sqrt(z["mask"].astype(np.float32) / 255)))
@@ -747,7 +752,7 @@ def model(inp):
                 shots = fit_photos(m, pics); yaw = -shots[0]["yaw"] - (0 if want else math.pi / 2); orient = {"yaw": round(math.degrees(yaw)) % 360, "shots": [{k: v for k, v in s.items() if k in ("same", "iou", "sure", "ok")} for s in shots]}
             t3 = time.time(); use = [dict(s, pic=p, mask=k) for s, (p, k) in zip(shots, pics) if s["ok"]] if (tune or {}).get("paint", True) else []
             if use:
-                glb, paint = photo_paint(glb, m, use, flat=flat)
+                glb, paint = photo_paint(glb, m, use, flat=flat, up=extra["up"])
             elif shots[0].get("gain", 1) > 1.02:  # 못 맞췄으면 사진만큼 밝히기만 (여러 장 결과는 사진보다 어두울 때가 많음)
                 glb = glb_set_images(glb, {m["kt"]: (m["tex"] + 24) * min(2.5, shots[0]["gain"]) - 24})
             paint = dict(paint or {}, secs=[round(t3 - t2, 2), round(time.time() - t3, 2)]); glb = rotate_glb(glb, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)]) if yaw else glb

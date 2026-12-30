@@ -191,15 +191,15 @@ class DobjTurns:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"model": ("MODEL",)}}
+        return {"required": {"model": ("MODEL",), "full": ("INT", {"default": 0, "min": 0, "max": 100})}}  # full: 처음 몇 걸음은 모든 사진으로 (색의 큰 틀)
 
-    def run(self, model):
+    def run(self, model, full):
         import comfy.samplers
         m = model.clone()
 
         def turn(a):
             o = a["model_options"]; g = o["transformer_options"]["sample_sigmas"]; i = int((g - a["sigma"].max().to(g)).abs().argmin()); pos, *rest = a["conds"]  # i: 지금 몇째 걸음
-            return comfy.samplers.calc_cond_batch(a["model"], [[pos[i % len(pos)]], *rest], a["input"], a["sigma"], {k: v for k, v in o.items() if k != "sampler_calc_cond_batch_function"})
+            return comfy.samplers.calc_cond_batch(a["model"], [pos if i < full else [pos[(i - full) % len(pos)]], *rest], a["input"], a["sigma"], {k: v for k, v in o.items() if k != "sampler_calc_cond_batch_function"})
         m.set_model_sampler_calc_cond_batch_function(turn); return (m,)
 
 
