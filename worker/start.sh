@@ -33,8 +33,10 @@ if [ -f $V/numba.tar.zst ] && [ "$(cat $SP/.numba_v 2>/dev/null)" != "$(cat $V/n
 fi
 # CPU 몫(cgroup)만큼만 스레드를 쓴다. 보이는 224개대로 쓰면 몫을 넘겨 멈칫거려 굽기가 10배 느려짐
 Q=$( (cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo "$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null) $(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us 2>/dev/null)") | awk '($1+0)>0 && ($2+0)>0 {q=int($1/$2+0.5); print (q<1?1:q)}')
-[ -n "$Q" ] && export DOBJ_CPUS=$Q OMP_NUM_THREADS=$Q MKL_NUM_THREADS=$Q OPENBLAS_NUM_THREADS=$Q NUMEXPR_NUM_THREADS=$Q
-NB=16; [ -n "$Q" ] && [ "$Q" -lt 16 ] && NB=$Q; export NUMBA_NUM_THREADS=$NB
+# 몫이 안 보이는 기계(운영 H100: max)는 16개로 본다. 제한이 없으면 torch 가 100개 넘게 띄워, 옆이 바쁠 때 굽기 2초 -> 14초, 저장 1초 -> 8초로 흔들렸음 (2026-12-30)
+[ -z "$Q" ] && { Q=$(nproc); [ "$Q" -gt 16 ] && Q=16; }
+export DOBJ_CPUS=$Q OMP_NUM_THREADS=$Q MKL_NUM_THREADS=$Q OPENBLAS_NUM_THREADS=$Q NUMEXPR_NUM_THREADS=$Q
+NB=16; [ "$Q" -lt 16 ] && NB=$Q; export NUMBA_NUM_THREADS=$NB
 # UV 묶기의 첫 번역(11초)을 볼륨에 저장해 다음 워커가 그대로 씀 (0.9초, CPU 종류마다 한 벌, 0.4MB)
 export NUMBA_CACHE_DIR=$V/numba_cache
 # 작은 고침 노드 (dobj_fix.py: cu130 글 생성 오류 피하기, CPU 수를 몫으로 알려 주기)
