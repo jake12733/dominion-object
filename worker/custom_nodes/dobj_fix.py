@@ -82,4 +82,76 @@ class DobjPixalCond:
         return cond(shape_image, False) + cond(tex_image, True)
 
 
-NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond}
+class DobjPics:
+    """색 입히기에 쓸 사진(2048)과 윤곽(1024)을 서버 코드로 넘긴다. PNG 로 저장하고 읽으면 한 장에 0.5초 안팎이라 압축 없이 /tmp 에 둔다"""
+    RETURN_TYPES = (); OUTPUT_NODE = True; FUNCTION = "run"; CATEGORY = "dobj"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"pic": ("IMAGE",), "mask": ("IMAGE",), "path": ("STRING", {"default": ""})}}
+
+    @classmethod
+    def IS_CHANGED(cls, **k):
+        return float("nan")
+
+    def run(self, pic, mask, path):
+        import numpy as np
+        a = lambda t: (t[0].float().cpu().clamp(0, 1) * 255 + 0.5).numpy().astype(np.uint8)
+        np.savez(path, pic=a(pic)[..., :3], mask=a(mask)[..., 0]); return {"ui": {"text": [path]}}
+
+
+class DobjPick:
+    """뼈대 후보 여러 개(64칸)에서 사진들의 윤곽과 가장 잘 겹치는 하나를 골라 32칸으로 줄인다.
+    정답 스캔 22개(후보 4개씩, DobjTurns 와 함께)에서 아무거나 쓸 때 오차 1.77%, 이렇게 고르면 1.62%, 정답을 보고 고르면 1.59%. 몇 걸음만 간 어림으로 미리 고르는 것은 잘 안 맞음(1.77%).
+    사진마다 어디서 찍었는지 모르므로 후보를 648 방향(한 바퀴 72 x 기울기 9)에서 본 윤곽 중 가장 잘 겹치는 값을 쓴다"""
+    RETURN_TYPES = ("VOXEL",); FUNCTION = "run"; CATEGORY = "dobj"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"voxel": ("VOXEL",), "mask0": ("MASK",)}, "optional": {f"mask{i}": ("MASK",) for i in range(1, 4)}}
+
+    def run(self, voxel, **masks):
+        import math, torch, comfy.model_management as mm
+        dev = mm.get_torch_device(); v = voxel.data.to(dev) > 0; N, R, S = 64, v.shape[-1], []
+        try:
+            T = []
+            for m in masks.values():  # 윤곽을 N 칸 네모에 꽉 차게
+                m = m.reshape(-1, *m.shape[-2:])[0].to(dev) > 0.5; y, x = torch.nonzero(m, as_tuple=True); y0, y1, x0, x1 = (float(k) for k in (y.min(), y.max() + 1, x.min(), x.max() + 1))
+                o = ((torch.arange(N * 3, device=dev) + 0.5) / 3 - N / 2) * max(y1 - y0, x1 - x0) / (N - 2); a, b = (o + (y0 + y1) / 2).floor().long(), (o + (x0 + x1) / 2).floor().long()
+                g = m[a.clamp(0, m.shape[0] - 1)][:, b.clamp(0, m.shape[1] - 1)] & ((a >= 0) & (a < m.shape[0]))[:, None] & ((b >= 0) & (b < m.shape[1])); T.append(g.reshape(N, 3, N, 3).float().mean((1, 3)).flatten())
+            T = torch.stack(T); w = torch.arange(0, 360, 5, device=dev) * math.pi / 180; c, s, z = torch.cos(w), torch.sin(w), torch.zeros_like(w)
+            for one in v:
+                X = (torch.nonzero(one) + 0.5) / R; P = torch.stack([X[:, 0], X[:, 2], -X[:, 1]], 1); lo, hi = P.min(0).values, P.max(0).values; L = (hi - lo).max(); P = (P - (lo + hi) / 2) / L; best = torch.zeros(len(T), device=dev)
+                for p in range(0, 63, 7):
+                    d, e = math.cos(math.radians(p)), math.sin(math.radians(p)); A = torch.stack([c, z, -s, -s * e, z + d, -c * e, s * d, z + e, c * d], 1).reshape(-1, 3, 3)  # 오른쪽, 위, 카메라 쪽
+                    q = P @ A.transpose(1, 2); k = 1 / (2.2 - q[..., 2]); x, y, r = q[..., 0] * k, -q[..., 1] * k, k * 0.5 / R / L; x0, x1, y0, y1 = (x - r).amin(1), (x + r).amax(1), (y - r).amin(1), (y + r).amax(1); f = (N - 2) / torch.maximum(x1 - x0, y1 - y0)
+                    at = lambda t, a, b: ((t - ((a + b) / 2)[:, None]) * f[:, None] + N / 2).round().long().clamp(0, N); u0, u1, v0, v1 = at(x - r, x0, x1), at(x + r, x0, x1), at(y - r, y0, y1), at(y + r, y0, y1); I = torch.zeros(len(A), (N + 1) ** 2, device=dev)
+                    for a, b, h in ((v0, u0, 1.0), (v0, u1, -1.0), (v1, u0, -1.0), (v1, u1, 1.0)):  # 칸마다 네모 한 장: 네 귀퉁이에 +1 -1 을 적고 두 번 더해 가면 채워진다
+                        I.scatter_add_(1, a * (N + 1) + b, torch.full_like(x, h))
+                    m = (I.reshape(-1, N + 1, N + 1).cumsum(1).cumsum(2)[:, :N, :N] > 0.5).float().flatten(1); i = m @ T.T; best = torch.maximum(best, (i / (m.sum(1)[:, None] + T.sum(1) - i)).amax(0))
+                S.append(float(best.mean()))
+            i = max(range(len(S)), key=S.__getitem__)
+        except Exception as e:  # 못 고르면 첫 번째
+            print("DobjPick", type(e).__name__, str(e)[:200]); i = 0
+        return {"ui": {"text": [str([round(x, 4) for x in S]) + " " + str(i)]}, "result": (type(voxel)(torch.nn.functional.max_pool3d(v[i:i + 1].float()[None], R // 32)[0]),)}
+
+
+class DobjTurns:
+    """사진 여러 장의 조건을 매 걸음 다 셈해 평균하는 대신 걸음마다 한 장씩 번갈아 쓰게 한다 (TRELLIS 공식 다중 사진의 stochastic 방식)"""
+    RETURN_TYPES = ("MODEL",); FUNCTION = "run"; CATEGORY = "dobj"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MODEL",)}}
+
+    def run(self, model):
+        import comfy.samplers
+        m = model.clone()
+
+        def turn(a):
+            o = a["model_options"]; g = o["transformer_options"]["sample_sigmas"]; i = int((g - a["sigma"].max().to(g)).abs().argmin()); pos, *rest = a["conds"]  # i: 지금 몇째 걸음
+            return comfy.samplers.calc_cond_batch(a["model"], [[pos[i % len(pos)]], *rest], a["input"], a["sigma"], {k: v for k, v in o.items() if k != "sampler_calc_cond_batch_function"})
+        m.set_model_sampler_calc_cond_batch_function(turn); return (m,)
+
+
+NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond, "DobjPics": DobjPics, "DobjPick": DobjPick, "DobjTurns": DobjTurns}
