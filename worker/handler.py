@@ -56,17 +56,16 @@ Rules: keep every noun and modifier. When a Korean word has several meanings, ch
 Korean: """
 STAGES = {"192": "배경 지우는 중", "56": "모양 파악 중", "3": "뼈대 만드는 중", "18": "형태 만드는 중", "23": "세밀하게 다듬는 중",
           "12": "색 입히는 중", "241": "면 정리 중", "196": "펼치는 중", "147": "텍스처 굽는 중", "224": "요철 굽는 중", "322": "저장 중"}
-QUALITY = {"fast": dict(res=1024, remesh=512, faces=150000, tex=2048, steps=(12, 12, 8, 8), sign="solid", smooth=20),
-           "high": dict(res=1536, remesh=768, faces=300000, tex=2048, steps=(12, 20, 12, 12), sign="solid", smooth=20),
-           # 2026-12-30 장난감용(펫스타웨이 본섭 한도: 삼각형 10만 · 모양 4MB): 그늘 맵(AO) 끔(이중 껍질에서 검은 얼룩), 조각 사이 여백 8, 앞면 자동 맞춤
-           "pro": dict(res=1024, remesh=512, faces=65000, tex=2048, steps=(12, 12, 8, 8), padding=8, ao=False, sign="solid", smooth=20)}
+# fill: 틈 메우기 (20 이면 털 인형에 바늘구멍이 수십 개, 3 이하면 컵 입구까지 막음). ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음. padding: 조각 사이 여백
+_Q = dict(tex=2048, sign="solid", smooth=20, fill=5, ao=False, padding=8)
+# 세밀화·색 걸음 수와 요철용 모양(hi)을 줄여도 정답 스캔과 견준 모양 오차가 같음 (2026-12-30, A40: 사진 1장 57 -> 41초, 3장 92 -> 57초, 오차 0.92 -> 0.94%)
+_FAST = dict(_Q, res=1024, remesh=512, hi=512, faces=150000, steps=(12, 12, 5, 6))
+QUALITY = {"fast": _FAST, "high": dict(_Q, res=1536, remesh=768, faces=300000, steps=(12, 20, 12, 12)),
+           "pro": dict(_FAST, faces=65000)}  # 장난감용 (펫스타웨이 본섭 한도: 삼각형 10만, 모양 4MB)
 TUNE = {"res": int, "remesh": int, "faces": int, "tex": int, "padding": int, "segmenter": str, "ao": bool, "ao_samples": int, "ao_bias": float,
         "metal": bool, "normal": bool, "smooth": int, "steps": list, "jpeg": int, "sign": str, "fill": float, "tex_cfg": float, "engine": str, "paint": bool, "hard": float, "blur": float, "flat": float, "fov": float, "hi": int}
-# 사진 1장(Pixal3D)에서 바꾸는 것 (2026-12-30, 물건 8개로 정함). fill: 틈 메우기(20 이면 곰 한 마리에 관통 구멍 137개, 3 이하면 컵 입구까지 막음),
-# hard: 윤곽을 딱 자름(흐린 테두리가 귀 뒤 검은 얼룩이 됨), blur: 모양 만들 때만 사진을 뭉갬(털·천 무늬가 울퉁불퉁 새겨지지 않게)
-# ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음, padding: 조각 사이 여백
-PX = dict(fill=5, hard=0.9, blur=3, ao=False, padding=8)
-PX_FAST = dict(steps=(12, 12, 5, 6), hi=512)  # high 말고 나머지: 걸음 수를 줄이고 요철용 모양도 512 로 (A40 에서 57초 -> 41초, 눈에 띄는 차이 없음)
+# 사진 1장(Pixal3D)에서만 (2026-12-30, 물건 8개로 정함). hard: 윤곽을 딱 자름(흐린 테두리가 귀 뒤 검은 얼룩이 됨), blur: 모양 만들 때만 사진을 뭉갬(털·천 무늬가 울퉁불퉁 새겨지지 않게)
+PX = dict(hard=0.9, blur=3)
 
 
 def api(path, body=None):
@@ -529,7 +528,7 @@ def build(name, quality, seed, views=(), faces=None, front=2.0, tune=None, extra
     f35: 앞 사진 파일에 적힌 렌즈(35mm 환산 mm, 모르면 0)"""
     q = dict(QUALITY.get(quality, QUALITY["fast"])); px = engine_of(quality, tune, views) == "pixal"
     if px:
-        q.update(PX, **({} if quality == "high" else PX_FAST))
+        q.update(PX)
     for k, v in (tune or {}).items():  # 시험용 손잡이 (정해진 이름 · 형식만)
         if k in TUNE:
             try:
