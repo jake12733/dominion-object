@@ -34,17 +34,18 @@ const rp = async (p, body) => {
 };
 // 작업을 넣고 /stream 으로 조각을 받는다. stage 는 화면에, 나머지는 모아 돌려준다
 async function job(input) {
-  const { id } = await rp('/run', { input }); const out = [];
+  const { id } = await rp('/run', { input }); const out = []; let n = 1; // 결과가 나오면(info) 조각을 여럿이 한꺼번에 받음
   for (;;) {
-    const s = await rp('/stream/' + id);
-    for (const { output: o } of s.stream || []) {
+    const rs = await Promise.all(Array.from({ length: n }, () => rp('/stream/' + id))), got = rs.flatMap((s) => s.stream || []), end = rs.map((s) => s.status).find((x) => ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(x));
+    for (const { output: o } of got) {
       if (!o) continue;
+      if (o.type === 'info') n = Math.min(8, o.parts || 8);
       if (o.type === 'stage') process.stderr.write(`\r${o.name}${o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''}          `);
       else if (o.type === 'error') throw new Error(o.message);
       else out.push(o);
     }
-    if (['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(s.status)) { process.stderr.write('\n'); if (s.status !== 'COMPLETED') throw new Error(s.status); return out; }
-    await new Promise((ok) => setTimeout(ok, 800));
+    if (end && (end !== 'COMPLETED' || n === 1 || !got.length)) { process.stderr.write('\n'); if (end !== 'COMPLETED') throw new Error(end); return out; }
+    if (!got.length) await new Promise((ok) => setTimeout(ok, n > 1 ? 300 : 800));
   }
 }
 const b64 = (f) => readFileSync(f).toString('base64');
