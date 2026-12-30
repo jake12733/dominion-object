@@ -704,6 +704,7 @@ def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=
             wf["700"] = {"class_type": "PreviewAny", "inputs": {"source": fov}}
     for k, s in zip(("3", "18", "23", "12"), q["steps"]):
         wf[k]["inputs"]["steps"] = s; wf[k]["inputs"]["seed"] = seed + int(k)
+    wf["12"]["inputs"]["sampler_name"] = "ipndm"  # 색: 앞 걸음들의 방향을 이어 써서, 같은 6걸음으로 40걸음 결과에 가까워짐. euler 6걸음은 사진에 안 보인 쪽 무늬가 뭉개졌음. 모양 단계(18·23)는 면이 거칠어져서 그대로 둠
     n = max(1, min(8, q.get("pick", 4))) if views and not px else 1
     if n > 1:  # 같은 사진도 시드에 따라 팔이 하나 더 붙는 등 뼈대가 크게 틀릴 때가 있음: n 개를 만들어 사진 윤곽과 가장 맞는 하나를 쓴다 (사진 1장은 실행마다 거의 같아서 안 씀)
         wf["87"]["inputs"]["batch_size"] = n; wf["119"]["inputs"]["resolution"] = "64"; wf["91"]["inputs"]["voxel"] = ["38", 0]
