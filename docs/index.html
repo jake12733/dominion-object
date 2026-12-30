@@ -282,7 +282,7 @@ $('#to3d').onclick = async () => {
     for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, f35, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
       if (o.type === 'stage') { if (!seen.includes(o.name)) seen.push(o.name); setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), Math.min(.88, .1 + .16 * (seen.length - 1 + (o.p ?? .5)))); }   // 단계가 지날수록 홀로그램이 모임
       if (o.type === 'info') { info = o; setStage('받는 중', .9); }
-      if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * (o.i + 1) / o.n); }
+      if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * chunks.filter(Boolean).length / o.n); }
     }
     if (!info || chunks.filter(Boolean).length !== info.parts) throw new Error('모델을 다 받지 못했습니다. 다시 시도해 주세요');
     const bin = Uint8Array.from(atob(chunks.join('')), (c) => c.charCodeAt(0));
