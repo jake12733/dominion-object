@@ -2,7 +2,7 @@
 # 입력 {"mode":"warm","heat":["images","model","views"]} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
 #      | {"mode":"scene","prompt":"...","quality":"fast|high"}
 # 결과는 /stream 으로 조각조각 보낸다(한 조각 1MB 제한, /run 결과 10MB 제한 때문)
-import math, runpod, json, time, os, io, re, sys, copy, base64, random, struct, uuid, shutil, ctypes, tempfile, subprocess, threading, urllib.request
+import math, runpod, json, time, os, io, re, sys, copy, glob, base64, random, struct, uuid, shutil, ctypes, tempfile, subprocess, threading, urllib.request
 import websocket
 from PIL import Image
 
@@ -55,7 +55,8 @@ TR = """Translate the Korean request below into short, literal English (one line
 Rules: keep every noun and modifier. When a Korean word has several meanings, choose the one that makes sense for a physical object or its shape (e.g. 말 조각상 = horse statue, 차 주전자 = teapot, 밤 모양 = chestnut-shaped, 다리 = legs of furniture). For Korean cultural items, write the romanized Korean name and a few English words saying what it is (e.g. 해태 = Haetae, a mythical Korean lion-like guardian). Use English letters only. Output ONLY the English line.
 Korean: """
 STAGES = {"192": "배경 지우는 중", "56": "모양 파악 중", "3": "뼈대 만드는 중", "18": "형태 만드는 중", "23": "세밀하게 다듬는 중",
-          "12": "색 입히는 중", "241": "면 정리 중", "196": "펼치는 중", "147": "텍스처 굽는 중", "224": "요철 굽는 중", "322": "저장 중"}
+          "12": "색 입히는 중", "241": "면 정리 중", "196": "펼치는 중", "147": "텍스처 굽는 중", "224": "요철 굽는 중", "322": "저장 중",
+          "601": "배경 지우는 중", "611": "배경 지우는 중", "621": "배경 지우는 중"}  # 6x1: 옆·뒤 사진 (앞 사진보다 먼저 돌아서, 없으면 4초쯤 아무 표시가 없음)
 # fill: 틈 메우기 (20 이면 털 인형에 바늘구멍이 수십 개, 3 이하면 컵 입구까지 막음). ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음. padding: 조각 사이 여백
 _Q = dict(tex=2048, sign="solid", smooth=20, fill=5, ao=False, padding=8)
 # 세밀화·색 걸음 수와 요철용 모양(hi)을 줄여도 정답 스캔과 견준 모양 오차가 같음 (2026-12-30, A40: 사진 1장 57 -> 41초, 3장 92 -> 57초, 오차 0.92 -> 0.94%)
@@ -723,14 +724,28 @@ def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=
             yield "glb", glb_jpeg(view(v["322"]["3d"][0]), q.get("jpeg", 88)), p
 
 
+def photo(b, stem):
+    """사진(base64)을 ComfyUI 입력 폴더에 둠. JPEG 는 받은 그대로 (PNG 로 다시 쓰면 2048 화소 한 장에 0.3초)"""
+    b = base64.b64decode(b.split(",")[-1])
+    if b[:3] == b"\xff\xd8\xff":
+        name = stem + ".jpg"; open(f"/comfyui/input/{name}", "wb").write(b)
+    else:
+        name = stem + ".png"; Image.open(io.BytesIO(b)).convert("RGB").save(f"/comfyui/input/{name}", compress_level=1)
+    return name
+
+
+def sweep():
+    """끝난 작업의 사진·결과 파일을 지움: 손님 사진을 남기지 않고, 오래 켜진 워커의 디스크가 차지 않게"""
+    for f in glob.glob("/comfyui/input/dobj_*") + glob.glob("/comfyui/output/dobj/*"):
+        if "dobj_heat" not in f:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+
 def model(inp):
-    raw = base64.b64decode(inp["image"].split(",")[-1])
-    name = f"dobj_{uuid.uuid4().hex[:10]}.png"
-    Image.open(io.BytesIO(raw)).convert("RGB").save(f"/comfyui/input/{name}", compress_level=1)
-    views = []
-    for i, v in enumerate((inp.get("views") or [])[:3]):
-        views.append(f"{name[:-4]}_v{i}.png")
-        Image.open(io.BytesIO(base64.b64decode(v.split(",")[-1]))).convert("RGB").save(f"/comfyui/input/{views[-1]}", compress_level=1)
+    stem = f"dobj_{uuid.uuid4().hex[:10]}"; name, *views = [photo(b, stem + (f"_v{i}" if i else "")) for i, b in enumerate([inp["image"], *(inp.get("views") or [])[:3]])]
     f35 = inp.get("f35"); f35 = float(f35) if isinstance(f35, (int, float)) and 8 <= f35 <= 600 else 0.0
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
     tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else None
@@ -765,7 +780,7 @@ def model(inp):
         glb, packed = meshopt(glb)
     n = (len(base64.b64encode(glb)) + 949_999) // 950_000
     yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n, "pack": "meshopt" if packed else "",
-           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": "pixal" if px else "trellis", "paint": paint, **HOST}
+           "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": "pixal" if px else "trellis", "paint": paint, "load": round(os.getloadavg()[0]), **HOST}  # load: 기계 전체가 바쁜 정도 (cpus 에 가까우면 CPU 일이 몇 배 느려짐)
     yield from parts("glb", glb)
 
 
@@ -906,6 +921,9 @@ def _run(job):
         yield {"type": "end"}
     except Exception as e:
         yield {"type": "error", "message": str(e)[:500]}
+    finally:
+        if mode != "warm":
+            sweep()
 
 
 if __name__ == "__main__":
