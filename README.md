@@ -72,6 +72,7 @@
   - `handler.py`: `warm` / `images` / `model` / `scene` 모드. 결과는 `/stream` 으로 1MB 이하 조각으로 보내고(10MB 한도 회피), 앱이 부탁하면(`near`) 작업마다 새로 만드는 열쇠가 든 주소(템플릿에 열어 둔 8189/http)로 바로도 보냄, GLB 텍스처는 JPEG 로 줄임. 끝난 작업의 사진·결과 파일은 워커에서 지움
   - `native/paint.c` → `bin/paint.so`: 사진 색 입히기에서 칸마다 도는 무거운 부분(C). 고치면 파일 맨 위 명령으로 다시 만들어 볼륨의 `bin/` 에도 올림
   - 운영 반영: 볼륨의 `dobj/` 파일만 바꿈(옛 파일은 `dobj/bak-날짜/`). `handler.py` 만 바뀌면 덮어쓰기만 하면 켜져 있던 워커도 다음 작업부터 새 코드를 읽음. `custom_nodes`·`bin`·`boot.py`·`start.sh` 도 바뀌면 workersMax 0 → 작업자가 비면 교체 → 2 (다시 접수되기까지 45초쯤 걸림)
+  - 엔드포인트 설정: 최대 2대, 쉬면 2분 뒤 꺼짐, 대기 20초를 넘으면 한 대 더(Queue delay). 1초로 두면 미리 깨우는 요청과 진짜 요청에 두 대가 켜져 값이 두 배가 됨
   - `workflows.json`: ComfyUI 공식 템플릿(TRELLIS.2, Z-Image-Turbo)을 API 형식으로 바꾼 것. Pixal3D 로 만들 때 바뀌는 연결은 `handler.py` 의 `build`
 - `tools/dobj.mjs`: 명령줄·다른 프로그램용 입구(Node 18+, 설치 없음). `DOBJ_KEY` 를 정하고 `node tools/dobj.mjs "보물 상자" -o chest.glb`, 사진은 `--image 앞.jpg --views 뒤.jpg,옆.jpg`, 배경은 `--scene "바닷가 마을" -o 폴더`, 옵션 `-q high`·`--faces 10000`
 - `tools/post.py`: (선택) PC 의 Blender 로 LOD 뽑기. 앱만으로도 GLB/FBX/OBJ/STL/USDZ 를 내려받음
