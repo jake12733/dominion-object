@@ -69,6 +69,16 @@ API void raster(const float *UV, const int32_t *F, int nf, int W, int y0, int y1
     for (int y = t.y0; y <= t.y1; y++) for (int x = t.x0; x <= t.x1; x++) { size_t j = (size_t)y * W + x; if (T[j] < 0 && hit(&t, x, y, &a, &b, &c) && mn(a, mn(b, c)) >= -1e-6f) { T[j] = i; B[3 * j] = a; B[3 * j + 1] = b; B[3 * j + 2] = c; } } }
 }
 
+/* 펼친 조각 하나의 테두리가 스스로 엇갈리나 (ComfyUI 의 _uv_boundary_self_intersects 와 같은 셈). q: 꼭짓점 자리, f: 면 n 개, e: 면마다 이웃 면 (테두리는 음수) */
+API int crossed(const double *q, const int64_t *f, const int64_t *e, int64_t n) {
+#pragma STDC FP_CONTRACT OFF
+  const double E = 1e-9, U = 1.0 - 1e-9; int m = 0, hit = 0; double *x = malloc(sizeof(double) * 12 * (n + 1)), *y = x + 3 * n, *dx = y + 3 * n, *dy = dx + 3 * n; if (!x) return -1;
+  for (int64_t i = 0; i < 3 * n; i++) if (e[i] < 0) { const double *a = q + 2 * f[i], *b = q + 2 * f[i % 3 == 2 ? i - 2 : i + 1]; x[m] = a[0]; y[m] = a[1]; dx[m] = b[0] - a[0]; dy[m++] = b[1] - a[1]; }
+  for (int i = 0; i < m && !hit; i++) { double X = x[i], Y = y[i], P = dx[i], Q = dy[i];
+    for (int j = 0; j < m; j++) { double d = P * dy[j] - Q * dx[j], rx = x[j] - X, ry = y[j] - Y, t = (rx * dy[j] - ry * dx[j]) / d, u = (rx * Q - ry * P) / d; hit |= (fabs(d) >= E) & (t > E) & (t < U) & (u > E) & (u < U); } }
+  free(x); return hit;
+}
+
 /* 사진들이 이 점(자리 p, 법선 n; 물건 기준)을 얼마나 잘 봤나. 돌려줌: 믿을 만한 정도. at: 모델 그림에서의 자리, sc: 고를 때 점수 */
 static inline float seen(const View *v, const float *p, const float *n, float *at, float *sc) {
   const float *A = v->A; float x = p[0] * A[0] + p[1] * A[3] + p[2] * A[6], y = p[0] * A[1] + p[1] * A[4] + p[2] * A[7], w = p[0] * A[2] + p[1] * A[5] + p[2] * A[8], nx = n[0] * A[0] + n[1] * A[3] + n[2] * A[6], ny = n[0] * A[1] + n[1] * A[4] + n[2] * A[7], nz = n[0] * A[2] + n[1] * A[5] + n[2] * A[8];

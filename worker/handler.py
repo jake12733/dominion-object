@@ -2,7 +2,8 @@
 # 입력 {"mode":"warm","heat":["images","model","views"]} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
 #      | {"mode":"scene","prompt":"...","quality":"fast|high"}
 # 결과는 /stream 으로 조각조각 보낸다(한 조각 1MB 제한, /run 결과 10MB 제한 때문)
-import math, runpod, json, time, os, io, re, sys, copy, glob, base64, random, struct, uuid, shutil, ctypes, tempfile, subprocess, threading, urllib.request
+import math, runpod, json, time, os, io, re, sys, copy, glob, base64, random, struct, uuid, shutil, ctypes, queue, secrets, tempfile, subprocess, threading, http.server, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 import websocket
 from PIL import Image
 
@@ -55,7 +56,7 @@ TR = """Translate the Korean request below into short, literal English (one line
 Rules: keep every noun and modifier. When a Korean word has several meanings, choose the one that makes sense for a physical object or its shape (e.g. 말 조각상 = horse statue, 차 주전자 = teapot, 밤 모양 = chestnut-shaped, 다리 = legs of furniture). For Korean cultural items, write the romanized Korean name and a few English words saying what it is (e.g. 해태 = Haetae, a mythical Korean lion-like guardian). Use English letters only. Output ONLY the English line.
 Korean: """
 STAGES = {"192": "배경 지우는 중", "56": "모양 파악 중", "3": "뼈대 만드는 중", "18": "형태 만드는 중", "23": "세밀하게 다듬는 중",
-          "12": "색 입히는 중", "241": "면 정리 중", "196": "펼치는 중", "147": "텍스처 굽는 중", "224": "요철 굽는 중", "322": "저장 중",
+          "12": "색 입히는 중", "241": "면 정리 중", "196": "펼치는 중", "147": "텍스처 굽는 중", "801": "텍스처 굽는 중", "224": "요철 굽는 중", "322": "저장 중",
           "601": "배경 지우는 중", "611": "배경 지우는 중", "621": "배경 지우는 중"}  # 6x1: 옆·뒤 사진 (앞 사진보다 먼저 돌아서, 없으면 4초쯤 아무 표시가 없음)
 # fill: 틈 메우기 (20 이면 털 인형에 바늘구멍이 수십 개, 3 이하면 컵 입구까지 막음). ao: 사진 색에 이미 명암이 있어 그늘 맵을 겹치지 않음. padding: 조각 사이 여백
 _Q = dict(tex=2048, sign="solid", smooth=20, fill=5, ao=False, padding=8)
@@ -85,7 +86,7 @@ def ready(limit=900):
                 api("/system_stats"); return
             except Exception:
                 pass
-        time.sleep(1)
+        time.sleep(0.1)
     raise RuntimeError("워커 준비 시간 초과")
 
 
@@ -163,7 +164,7 @@ def meshopt(glb):
     """gltfpack 으로 모양 데이터를 압축(EXT_meshopt_compression): 16.8MB -> 5.9MB, 0.2초. 실패하면 원본 그대로"""
     if not os.path.exists(GLTFPACK):
         return glb, False
-    a, b = f"/tmp/{uuid.uuid4().hex}.glb", f"/tmp/{uuid.uuid4().hex}.glb"
+    a, b = (f"{tempfile.gettempdir()}/{uuid.uuid4().hex}.glb" for _ in range(2))
     try:
         open(a, "wb").write(glb)
         subprocess.run([GLTFPACK, "-i", a, "-o", b, "-cc", "-vp", "16", "-vt", "14", "-vn", "10"], check=True, capture_output=True, timeout=60)
@@ -177,39 +178,116 @@ def meshopt(glb):
 
 
 def parts(kind, data, **extra):
-    """큰 파일을 950KB(base64) 조각으로 나눠 보낸다 (RunPod 한 조각 1MB 제한 안쪽)"""
-    b = base64.b64encode(data).decode(); step = 950_000; n = max(1, (len(b) + step - 1) // step)
+    """큰 파일을 300KB(base64) 조각으로 나눠 보낸다 (RunPod 한 조각 제한은 1MB). 먼 길은 처음 몇 번 왕복하는 동안 느려서, 잘게 나눠 여러 손이 받는 쪽이 0.6초 빠름"""
+    b = base64.b64encode(data).decode(); step = 300_000; n = max(1, (len(b) + step - 1) // step)
     for i in range(n):
         yield {"type": kind, "i": i, "n": n, "data": b[i * step:(i + 1) * step], **extra}
 
 
-def at_once(job, out):
-    """파일 조각(glb · file)은 모아 두었다가 여러 개를 동시에 올린다: SDK 는 하나를 다 올린 뒤에야 다음 것을 받아서 조각(1MB)마다 0.7초씩 걸림.
-    못 올린 조각은 하던 대로 하나씩 내보낸다. 받는 쪽은 조각 번호(i)로 맞추므로 순서가 섞이거나 겹쳐도 됨"""
-    big = []
-    for x in out:
-        if x.get("type") in ("glb", "file"):
-            big.append(x)
-        else:
-            yield x
-    try:
-        from concurrent.futures import ThreadPoolExecutor
-        from runpod.http_client import get_auth_header
-        from runpod.serverless.modules.rp_http import JOB_STREAM_URL
-        url = JOB_STREAM_URL.replace("$ID", job["id"]) + "&isStream=false"; head = {**get_auth_header(), "charset": "utf-8", "Content-Type": "application/x-www-form-urlencoded", "X-Request-ID": job["id"]}
+def ahead(out):
+    """만드는 일(out)은 뒤에서 쉬지 않고 하고, 여기서는 알림만 내보냄: 알림 하나를 올리는 0.1~0.3초 동안 다음 일이 멈춰 있지 않게. 밀린 진행 알림은 마지막 것만"""
+    q = queue.Queue()
 
-        def up(x):  # SDK 의 stream_result 와 같은 요청
-            try:
-                with urllib.request.urlopen(urllib.request.Request(url, json.dumps({"output": x}, ensure_ascii=False).encode(), head), timeout=60) as r:
-                    return r.status == 200
-            except Exception as e:
-                print("at_once", str(e)[:200], flush=True); return False
-        if len(big) > 1 and url.startswith("http"):
-            with ThreadPoolExecutor(8) as ex:
-                big = [x for x, ok in zip(big, list(ex.map(up, big))) if not ok]
+    def work():
+        try:
+            for x in out:
+                q.put(x)
+            q.put(None)
+        except BaseException as e:
+            q.put(e)
+    threading.Thread(target=work, daemon=True).start()
+    while (x := q.get()) is not None:
+        while isinstance(x, dict) and x.get("type") == "stage" and not q.empty():
+            x = q.get()
+        if x is None:
+            return
+        if isinstance(x, BaseException):
+            raise x
+        yield x
+
+
+NEAR = sys.__dict__.setdefault("_dobj_near", {})  # 열쇠 -> 그 작업이 내보낸 것(_Line), 0 -> 켜 둔 문. 볼륨의 새 코드를 읽어도(_NEW) 같은 문을 씀
+
+
+class _Line(threading.Condition):
+    """한 작업이 앱에 내보낼 것들. 앱이 여러 줄로 이으면 줄마다 다음 것을 하나씩 집어 감"""
+    def __init__(self):
+        super().__init__(); self.out, self.next, self.end = [], 0, False
+
+    def put(self, x=None):  # None: 끝
+        with self:
+            self.end = x is None; self.out += [] if self.end else [json.dumps(x).encode() + b"\n"]; self.notify_all()
+
+    def take(self):
+        with self:
+            self.wait_for(lambda: self.next < len(self.out) or self.end); self.next += 1; return self.next - 1
+
+
+class _Near(http.server.BaseHTTPRequestHandler):
+    """앱이 결과를 워커에서 바로 받는 문 (템플릿에 열어 둔 8189/http). 주소에 작업마다 새로 만드는 열쇠가 있어야 함. 한 줄에 하나(JSON)씩 되는 대로 흘려보냄.
+    열에 한 번쯤 연결 하나가 몇 초씩 막혀서 앱이 세 줄로 받는다: 제 몫을 다 보낸 줄은 다른 줄의 몫도 한 번 더 보냄 (다 받은 앱은 그 전에 끊음)"""
+    protocol_version, timeout, disable_nagle_algorithm = "HTTP/1.1", 60, True
+
+    def do_GET(self):
+        key, _, no = self.path.strip("/").partition("?"); q = NEAR.get(key); self.send_response(200 if q else 404)
+        for h in (("Access-Control-Allow-Origin", "*"), ("Cache-Control", "no-store, no-transform"), ("Content-Type", "application/octet-stream"), ("Transfer-Encoding", "chunked")):
+            self.send_header(*h)
+        self.end_headers(); mine = set(); put = lambda x: self.wfile.write(b"%x\r\n%b\r\n" % (len(x), x))
+        while q and (i := q.take()) < len(q.out):
+            mine.add(i); put(q.out[i])
+        for i in sorted(set(range(len(q.out) if q else 0)) - mine, reverse=no == "1"):
+            put(q.out[i])
+        self.wfile.write(b"0\r\n\r\n")
+
+    def log_message(self, *a):
+        pass
+
+
+def near():
+    """-> (열쇠, 내보낼 줄). 문을 못 열면 (None, None): RunPod 을 거치는 길로만 감"""
+    try:
+        if 0 not in NEAR:
+            s = http.server.ThreadingHTTPServer(("0.0.0.0", 8189), _Near); s.handle_error = lambda *a: None; threading.Thread(target=s.serve_forever, daemon=True).start(); NEAR[0] = s
+        k = secrets.token_urlsafe(24); NEAR[k] = _Line(); return k, NEAR[k]
     except Exception as e:
-        print("at_once", str(e)[:200], flush=True)
-    yield from big
+        print("near", str(e)[:200], flush=True); return None, None
+
+
+def at_once(job, make):
+    """파일 조각(glb · file)과 그림(image)은 나오는 대로 뒤에서 여러 개를 동시에 올린다: SDK 는 하나를 다 올린 뒤에야 다음 것을 받아서 조각(1MB)마다 0.7초씩 걸림.
+    make(send): 만드는 일. 만드는 도중에 다 된 파일은 다른 줄에서 send(조각) 으로 먼저 보낼 수 있음. 못 올린 조각은 하던 대로 하나씩 내보낸다. 받는 쪽은 조각 번호(i)로 맞추므로 순서가 섞이거나 겹쳐도 됨.
+    앱이 부탁하면(near) 워커에서 바로도 받게 문 주소를 알려 줌: RunPod 에 맡겼다 찾아가는 1~3초가 없어짐. 가끔 막히는 길이라 두 길로 다 보내고 앱이 먼저 온 것을 씀"""
+    big, ex = [], ThreadPoolExecutor(16); key, line = near() if job["input"].get("near") else (None, None)
+
+    def up(x):  # SDK 의 stream_result 와 같은 요청
+        try:
+            from runpod.http_client import get_auth_header
+            from runpod.serverless.modules.rp_http import JOB_STREAM_URL
+            url = JOB_STREAM_URL.replace("$ID", job["id"]) + "&isStream=false"; head = {**get_auth_header(), "charset": "utf-8", "Content-Type": "application/x-www-form-urlencoded", "X-Request-ID": job["id"]}
+            with urllib.request.urlopen(urllib.request.Request(url, json.dumps({"output": x}, ensure_ascii=False).encode(), head), timeout=60) as r:
+                return r.status == 200
+        except Exception as e:
+            print("at_once", str(e)[:200], flush=True); return False
+    def send(x, put=True):
+        if put:
+            big.append((x, ex.submit(up, x)))
+        if line:
+            line.put(x)
+    if line:
+        yield {"type": "near", "url": f"https://{os.environ.get('RUNPOD_POD_ID')}-8189.proxy.runpod.net/{key}"}
+    try:
+        for x in make(send):
+            if x.get("type") in ("glb", "file", "image"):
+                send(x)
+            else:
+                if x.get("type") == "info":
+                    send(x, False)
+                yield x
+        yield from [x for x, ok in big if not ok.result()]
+    finally:
+        ex.shutdown(wait=False); NEAR.pop(key, None)
+        if line:
+            line.put()
 
 
 def english(text, seed):
@@ -223,15 +301,15 @@ def english(text, seed):
 
 
 def draw(text, n, seed):
-    """글 -> 그림 n 장. (늘린 영어 글, [그림 bytes])"""
+    """글 -> 그림 n 장. (늘린 영어 글, [그림 bytes], 느린 단계)"""
     wf = copy.deepcopy(WF["images"])
     wf["90"]["inputs"]["prompt"] = EXPAND + english(text, seed)
     wf["90"]["inputs"]["sampling_mode.seed"] = seed
     wf["57:3"]["inputs"]["seed"] = seed
     wf["57:13"]["inputs"]["batch_size"] = n
-    for kind, v, _ in run(wf, 600):
+    for kind, v, slow in run(wf, 600):
         if kind == "done":
-            return v["91"]["text"][0], [view(f) for f in v["9"]["images"]]
+            return v["91"]["text"][0], [view(f) for f in v["9"]["images"]], slow
 
 
 def images(inp):
@@ -240,10 +318,9 @@ def images(inp):
         raise ValueError("prompt 가 비었습니다")
     n = max(1, min(4, int(inp.get("count", 4)))); seed = int(inp.get("seed") or random.randrange(1, 2 ** 31))
     yield {"type": "stage", "name": "그림 그리는 중"}
-    text2, pics = draw(text, n, seed)
-    yield {"type": "prompt", "text": text2, "seed": seed}
-    for i, raw in enumerate(pics):
-        yield {"type": "image", "i": i, "jpg": base64.b64encode(jpeg(raw)).decode()}
+    t = time.time(); text2, pics, slow = draw(text, n, seed)
+    yield {"type": "prompt", "text": text2, "seed": seed, "secs": round(time.time() - t, 1), "slow": slow}
+    yield from _pp_threads(lambda x: {"type": "image", "i": x[0], "n": len(pics), "jpg": base64.b64encode(jpeg(x[1])).decode()}, enumerate(pics))
 
 
 # ---- 사진 맞춰 입히기 (2026-12-30) ---------------------------------------------------------
@@ -299,7 +376,6 @@ def rotate_glb(b, q):
 
 
 def _pp_threads(work, items):
-    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max(1, min(12, int(os.environ.get("DOBJ_CPUS") or 8)))) as ex:
         return list(ex.map(work, items))
 
@@ -339,8 +415,8 @@ def _pv_mesh(glb):
 
     def pic(t):
         k = j["textures"][t["index"]]["source"]; v = j["bufferViews"][j["images"][k]["bufferView"]]; o = v.get("byteOffset", 0); return k, np.asarray(Image.open(io.BytesIO(b[o:o + v["byteLength"]])).convert("RGB"), np.float32)
-    kt, tex = pic(mat["pbrMetallicRoughness"]["baseColorTexture"]); kn, nm = pic(mat["normalTexture"]) if "normalTexture" in mat else (None, None)
-    return dict(P=P, N=N, UV=UV, F=_og_acc(j, b, pr["indices"]).reshape(-1, 3).astype(np.int32), tex=tex, kt=kt, nm=nm if nm is not None and nm.shape == tex.shape else None, kn=kn, Q=(P - (P.min(0) + P.max(0)) / 2) / np.ptp(P, 0).max())
+    (kt, tex), (kn, nm) = _pp_threads(lambda t: pic(t) if t else (None, None), [mat["pbrMetallicRoughness"]["baseColorTexture"], mat.get("normalTexture")])
+    return dict(P=P, N=N, UV=UV, F=_og_acc(j, b, pr["indices"]).reshape(-1, 3).astype(np.int32), tex=tex, kt=kt, nm=nm if nm is not None and nm.shape == tex.shape else None, kn=kn, km=glb_pics(glb)[2], Q=(P - (P.min(0) + P.max(0)) / 2) / np.ptp(P, 0).max())
 
 
 def _pv_points(m, n=60000):
@@ -393,8 +469,8 @@ def _pv_move(c, w):
     return (np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K) @ R, D2, f * math.exp(w[3] * .02) * D2 / D, cx + w[4] * .01, cy + w[5] * .01
 
 
-def _pv_camera(P, C, pic, mask, starts, N=64):
-    """사진과 가장 잘 겹치는 카메라 (축 R, 거리 D, 초점 f, 가운데 cx cy; 사진 한 변이 1). 흐린 윤곽과 흐린 색을 함께 맞추는 가우스-뉴턴.
+def _pv_camera(P, C, pic, mask, starts, N=64, hold=False):
+    """사진과 가장 잘 겹치는 카메라 (축 R, 거리 D, 초점 f, 가운데 cx cy; 사진 한 변이 1). 흐린 윤곽과 흐린 색을 함께 맞추는 가우스-뉴턴. starts: 시작할 축들. hold: 축은 그대로 두고 나머지만 맞춤
     돌려줌: (남은 차이, 카메라, 세로축으로 40도 돌렸을 때 나빠지는 정도: 0 에 가까우면 어느 쪽인지 알 수 없는 물건)"""
     import numpy as np
     M0 = _pv_small(mask, N); C0 = _pv_small(pic * mask[..., None], N); ys, xs = np.nonzero(M0 > .5); mid = ((xs.min() + xs.max() + 1) / 2 / N, (ys.min() + ys.max() + 1) / 2 / N); size = max(np.ptp(xs), np.ptp(ys)) / N; T0 = np.dstack([C0, M0]); E = np.vstack([np.eye(7), -np.eye(7)])
@@ -404,15 +480,15 @@ def _pv_camera(P, C, pic, mask, starts, N=64):
 
     def gap(cs, s):  # 카메라마다: s 만큼 흐린 그림끼리의 차이 (윤곽 N*N, 색 N*N*3)
         o = np.empty((len(cs), N * N * 4), np.float32); _pv_c("gaps", P, C, len(P), np.array([[*c[0].ravel(), *c[1:]] for c in cs], np.float32), len(cs), N, float(s), _pv_blur(T0, s, 2.5), o); return o
-    best = None
-    for yaw, pitch in starts:
-        c = look(_pv_axes(yaw, pitch)); lam = .1
-        for s, n, h in ((3.5, 5, 1.), (2., 5, 1.), (1.2, 4, .5)):
+    best = None; turn = 1e9 if hold else .1
+    for R in starts:
+        c = look(R); lam = .1
+        for s, n, h in ((2., 3, 1.), (1.2, 3, .5)) if hold else ((3.5, 5, 1.), (2., 5, 1.), (1.2, 4, .5)):
             r = gap([c], s)[0]; e = float((r * r).sum())
             for _ in range(n):
                 J = gap([_pv_move(c, v * h) for v in E], s); J = (J[:7] - J[7:]) / (2 * h); A = np.einsum("ik,jk->ij", J, J); b = np.einsum("ik,k->i", J, r); e0 = e
                 for _ in range(4):
-                    w = np.linalg.solve(A + np.diag([.1, .1, .1, .05, .05, .05, 1.5]) + lam * np.diag(np.diag(A)), -b).clip(-3, 3); c2 = _pv_move(c, w); r2 = gap([c2], s)[0]; e2 = float((r2 * r2).sum())
+                    w = np.linalg.solve(A + np.diag([turn, turn, turn, .05, .05, .05, 1.5]) + lam * np.diag(np.diag(A)), -b).clip(-3, 3); c2 = _pv_move(c, w); r2 = gap([c2], s)[0]; e2 = float((r2 * r2).sum())
                     if e2 < e:
                         c, r, e, lam = c2, r2, e2, max(lam / 4, 1e-3); break
                     lam *= 4
@@ -421,6 +497,15 @@ def _pv_camera(P, C, pic, mask, starts, N=64):
         if best is None or e < best[0]:
             best = (e, c)
     e, c = best; g = (gap([c] + [look(c[0] @ _pv_axes(math.radians(a), 0), c[1]) for a in (-40, 40)], 1.5) ** 2).sum(1) / M0.sum(); return e, c, float(g[1:].min() - g[0])
+
+
+def _pv_same(G, Z, c, k):
+    """휘지 않고 겹쳤을 때 잔무늬가 맞는 정도 (넓은 밝기 차이를 뺀 상관, 128 칸 + 64 칸)"""
+    import numpy as np
+    s = (np.isfinite(Z) & (k > .5)).astype(np.float32); L = np.array([.2126, .7152, .0722], np.float32); o = 0
+    for n in (128, 64):
+        q = _pv_small(s, n) > .9; w = _pv_blur(q.astype(np.float32), 6 * n / 64); hi = lambda I: (lambda a: _pv_blur(a - _pv_blur(a * q, 6 * n / 64) / np.maximum(w, .05), 1)[q])(np.log(_pv_small(I @ L, n) + 24)); o += float(np.nan_to_num(np.corrcoef(hi(G), hi(c))[0, 1]))
+    return o
 
 
 def _pv_bend(G, Mg, C, Mc, lam=3., levels=(4, 2)):
@@ -485,7 +570,14 @@ def fit_photos(m, shots, steps=((3., (4,)), (8., (4, 2))), cams=None):
     import numpy as np
 
     def camera(i):
-        c, k = lo[i]; v = V[i]; _, cam, sure = _pv_camera(P, C, c, k, [x[1:3] for x in v if x[0] < v[0][0] + .35]); G, Z = _pv_draw(m, cam, 256); return dict(cam=cam, sure=round(sure, 2), gain=v[0][3], G=G, Z=Z, c=c, k=k)
+        c, k = lo[i]; v = V[i]; _, cam, sure = _pv_camera(P, C, c, k, [_pv_axes(*x[1:3]) for x in v if x[0] < v[0][0] + .35]); G, Z = _pv_draw(m, cam, 256)
+
+        def turn(a):
+            t = _pv_camera(P, C, c, k, [cam[0] @ _pv_axes(math.radians(a), 0)], hold=True)[1]; g = _pv_draw(m, t, 256); return _pv_same(*g, c, k), t, g
+        if i == 0 and sure < .3:  # 납작한 물건(누운 인형)은 모델이 사진보다 조금만 넓게 나와도 옆으로 25도 돌려 윤곽을 맞추고, 그러면 얼굴이 겹쳐 입혀졌음. 8도씩 돌려 고정해 보고 잔무늬가 가장 맞는 쪽(양옆 점수로 어림한 꼭대기)을 씀 (곰 인형 4번 평균 20도 -> 7도, 다른 물건은 그대로)
+            r = _pp_threads(turn, range(-40, 41, 8)); j = max(range(11), key=lambda j: r[j][0]); a, b, e = (r[max(0, min(10, j + d))][0] for d in (-1, 0, 1))
+            _, cam, (G, Z) = max(r[j], turn(8 * j - 40 + 4 * (a - e) / min(a - 2 * b + e, -1e-6)) if 0 < j < 10 else r[j], key=lambda x: x[0])
+        return dict(cam=cam, sure=round(sure, 2), gain=v[0][3], G=G, Z=Z, c=c, k=k)
     if cams is None:
         P, C = _pv_points(m); lo = [(_pv_small(c, 256), _pv_small(k, 256)) for c, k in shots]; lo = [(c / np.maximum(k, .05)[..., None], k) for c, k in lo]; V = _pv_find(P, C, [(c * k[..., None], k) for c, k in lo]); cams = _pp_threads(camera, range(len(shots)))
     cams = [dict(s) for s in cams]; done = []
@@ -522,66 +614,106 @@ def _pv_spread(F, n, known, val, k=.001):
     out[u] = np.stack(_pp_threads(lambda c: cg(M, B[:, c], rtol=3e-3, maxiter=300, M=D)[0], range(3)), 1); return out
 
 
-def photo_paint(glb, m, shots, q=90, flat=.6, R=1024, up=1):
-    """보이는 면에 사진 색을 그대로 입힘. shots: [dict(pic 0~255, mask 0~1, cam, warp)] 첫째가 앞 사진(가장 믿음).
-    안 보이는 면은 만들어진 색을 '비슷한 색이 사진에서 어떻게 보였나'로 맞추고, 경계의 남은 차이는 그물을 따라 옅게 퍼뜨림.
-    뒤·옆 사진은 조명이 달라서 앞 사진에 맞게 밝기·색조를 한 값으로 고침. 사진에는 이미 명암이 있으니 그 면의 요철은 flat 만큼 눕힘.
-    up: 바탕색 텍스처를 몇 배로 키워 입히나 (사진이 텍스처보다 또렷함)"""
+def _pv_weld(m):
+    """이음매에서 갈라진 꼭짓점을 하나로 본 그물: 대표 꼭짓점, 꼭짓점 -> 대표 번호, 면, 자리, 법선"""
     import numpy as np
-    from scipy.ndimage import gaussian_filter, maximum_filter, minimum_filter
-    f32 = np.float32; E = f32(24); P, N, UV, F, tex = (m[k] for k in ("Q", "N", "UV", "F", "tex")); H, W = tex.shape[:2]; tb = _pv_small(tex, W // 8) if H == W else tex; _, first, inv = np.unique(np.round((P - P.min(0)) * 50000).astype(np.int64) @ [1 << 40, 1 << 20, 1], return_index=True, return_inverse=True)
-    FW = inv[F]; Pw = P[first]; Nw = np.stack([np.bincount(inv, N[:, i], len(Pw)) for i in range(3)], 1).astype(f32); n = len(Pw)  # 이음매에서 갈라진 꼭짓점을 하나로 본 그물
+    if "weld" not in m:
+        P, N = m["Q"], m["N"]; _, first, inv = np.unique(np.round((P - P.min(0)) * 50000).astype(np.int64) @ [1 << 40, 1 << 20, 1], return_index=True, return_inverse=True); m["weld"] = first, inv, inv[m["F"]], P[first], np.stack([np.bincount(inv, N[:, i], len(first)) for i in range(3)], 1).astype(np.float32)
+    return m["weld"]
+
+
+def _pv_see(m, s, R=1024):
+    """사진 한 장이 모델의 어디를 얼마나 믿을 만하게 보나 (만들어진 색과 상관없음). s 에 적어 둠"""
+    import numpy as np
+    from scipy.ndimage import maximum_filter, minimum_filter
+    if "view" in s:
+        return s
+    f32 = np.float32; _, _, FW, Pw, Nw = _pv_weld(m); n = len(Pw); A, d, f, cx, cy = s["cam"]; w = s.get("warp"); w = None if w is None else np.ascontiguousarray(w, f32); mask, pic = _pv_small(s["mask"].astype(f32), R), np.ascontiguousarray(s["pic"], f32)
+
+    def fit(I):  # 사진을 모델 그림 자리에 맞춰 놓음
+        if w is None:
+            return I
+        I = I if I.ndim == 3 else I[..., None]; o = np.empty((R, R, I.shape[2]), f32); _pv_c("unbend", I, R, I.shape[2], w, len(w), R, "rows", o, rows=R); return o
+    G, Z = _pv_draw(m, s["cam"], R); on = np.isfinite(Z); mk = fit(mask).reshape(R, R)
+    # 앞에 튀어나온 것(코·팔) 바로 뒤는 사진이 조금만 어긋나도 앞 색이 묻으니 넓게 빼고, 윤곽 가까이도 뺀다
+    Zf = np.where(on, Z, f32(9)); jump = np.maximum(Zf - minimum_filter(Zf, max(5, R // 60) | 1), .6 * (maximum_filter(np.where(on, Z, 0), 5) - Zf)); edge = np.empty((R, R), f32); _pv_c("inside", mk, R, .9, edge); edge *= f32(1024 / R)
+    keep = dict(Z=Zf, trust=(_pp_smooth(edge, 2, 9) * (1 - _pp_smooth(jump, .03, .06))).astype(f32), pic=pic, warp=w, face=np.zeros(len(m["F"]), np.uint8)); v = _PvView(R=R, S=len(pic), W=0 if w is None else len(w), A=(ctypes.c_float * 9)(*A.T.ravel()), d=d, f=f * R, cx=cx * R - .5, cy=cy * R - .5, prio=s["prio"], gain=(1, 1, 1), **{k: x if x is None else x.ctypes.data for k, x in keep.items()})
+    at, g, sc = np.empty((n, 2), f32), np.empty(n, f32), np.empty(n, f32); _pv_c("weigh", ctypes.byref(v), Pw, Nw, n, at, g, sc); keep["face"][:] = (g[FW] > 0).any(1)
+    s.update(view=v, keep=keep, w=g, sc=sc, at=at, fit=fit, small=_pv_small(pic, R), G=G, drawn=m["tex"], M=(on & (edge > 6) & (jump < .05)).astype(f32)[..., None], iou=round(float((on & (mk > .5)).sum() / max(1, (on | (mk > .5)).sum())), 3)); return s
+
+
+def _pv_bake(m, L, X, tex, up):
+    """펼친 그림을 채움 -> 그림, 사진이 덮은 정도, 반 넘게 덮은 칸 수, 그물이 있는 칸 수"""
+    import numpy as np
+    H, W = tex.shape[:2]; out = tex.copy(); wm = np.full((H, W), -1, np.float32); good = sum(_pv_c("bake", m["UV"], m["F"], len(m["F"]), m["Q"], m["N"], np.ascontiguousarray(X, np.float32), tex, H, W, (_PvView * len(L))(*[v["view"] for v in L]), len(L), "rows", out, wm, rows=H)); all_ = int((wm >= 0).sum())
+    _pv_c("bleed", out, wm, H, W, 23 * up); return out, wm, good, all_  # 조각 바깥 여백 (작게 볼 때 이음매에 옛 색이 비치지 않게)
+
+
+def _pv_flat(nm, wm, flat):
+    """사진에는 이미 명암이 있으니 사진이 덮은 면의 요철은 flat 만큼 눕힘"""
+    import numpy as np
+    f32 = np.float32; g = _pv_small(wm.clip(0), len(nm))[..., None] * f32(flat); c = np.linspace(0, len(g), 13).astype(int); return np.concatenate(_pp_threads(lambda k: nm[c[k]:c[k + 1]] * (1 - g[c[k]:c[k + 1]]) + np.array([128, 128, 255], f32) * g[c[k]:c[k + 1]], range(12)))
+
+
+def photo_paint(m, shots, flat=.6, R=1024, up=1):
+    """보이는 면에 사진 색을 그대로 입힘 -> {그림 번호: 배열}. shots: [dict(pic 0~255, mask 0~1, cam, warp)] 첫째가 앞 사진(가장 믿음).
+    안 보이는 면은 만들어진 색을 '비슷한 색이 사진에서 어떻게 보였나'로 맞추고, 경계의 남은 차이는 그물을 따라 옅게 퍼뜨림.
+    뒤·옆 사진은 조명이 달라서 앞 사진에 맞게 밝기·색조를 한 값으로 고침. up: 바탕색 텍스처를 몇 배로 키워 입히나 (사진이 텍스처보다 또렷함)"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter
+    f32 = np.float32; E = f32(24); tex = m["tex"]; H, W = tex.shape[:2]; tb = _pv_small(tex, W // 8) if H == W else tex; first, inv, FW, Pw, _ = _pv_weld(m); n = len(Pw)
 
     def ready(s):
-        A, d, f, cx, cy = s["cam"]; w = s.get("warp"); w = None if w is None else np.ascontiguousarray(w, f32); mask, pic = _pv_small(s["mask"].astype(f32), R), np.ascontiguousarray(s["pic"], f32)
-
-        def fit(I):  # 사진을 모델 그림 자리에 맞춰 놓음
-            if w is None:
-                return I
-            I = I if I.ndim == 3 else I[..., None]; o = np.empty((R, R, I.shape[2]), f32); _pv_c("unbend", I, R, I.shape[2], w, len(w), R, "rows", o, rows=R); return o
-        G, Z = _pv_draw(m, s["cam"], R); on = np.isfinite(Z); mk = fit(mask).reshape(R, R)
-        # 앞에 튀어나온 것(코·팔) 바로 뒤는 사진이 조금만 어긋나도 앞 색이 묻으니 넓게 빼고, 윤곽 가까이도 뺀다
-        Zf = np.where(on, Z, f32(9)); jump = np.maximum(Zf - minimum_filter(Zf, max(5, R // 60) | 1), .6 * (maximum_filter(np.where(on, Z, 0), 5) - Zf)); edge = np.empty((R, R), f32); _pv_c("inside", mk, R, .9, edge); edge *= f32(1024 / R)
-        keep = dict(Z=Zf, trust=(_pp_smooth(edge, 2, 9) * (1 - _pp_smooth(jump, .03, .06))).astype(f32), pic=pic, warp=w, face=np.zeros(len(F), np.uint8)); v = _PvView(R=R, S=len(pic), W=0 if w is None else len(w), A=(ctypes.c_float * 9)(*A.T.ravel()), d=d, f=f * R, cx=cx * R - .5, cy=cy * R - .5, prio=s["prio"], gain=(1, 1, 1), **{k: x if x is None else x.ctypes.data for k, x in keep.items()})
-        at, g, sc = np.empty((n, 2), f32), np.empty(n, f32), np.empty(n, f32); _pv_c("weigh", ctypes.byref(v), Pw, Nw, n, at, g, sc); keep["face"][:] = (g[FW] > 0).any(1)
+        a = _pv_see(m, s, R); at = a["at"]; G = a["G"] if a["drawn"] is tex else _pv_draw(m, s["cam"], R)[0]
         # 만들어진 색과 사진 색의 차이(뭉갠 로그 비율). 뭉갠 그림이라 작게 재도 충분
-        M = (on & (edge > 6) & (jump < .05)).astype(f32)[..., None]; r = R // 256; o = f32((r - 1) / 2); q = lambda I: gaussian_filter(_pv_small(I, 256), (2.5, 2.5, 0), mode="constant", truncate=2.5); k1 = q(M) + f32(1e-4); Gb = q(G * M) / k1; ratio = np.log((q(fit(_pv_small(pic, R)) * M) / k1 + E) / (Gb + E)).clip(-.9, .9)
-        look = lambda I: _pp_sample(I, (at[:, 0] - o) / r, (at[:, 1] - o) / r); return dict(view=v, keep=keep, w=g, sc=sc, ratio=look(ratio), col=look(Gb), gain=np.zeros(3, f32), iou=round(float((on & (mk > .5)).sum() / max(1, (on | (mk > .5)).sum())), 3))
-    L = _pp_threads(ready, [dict(s, prio=.75 if i else 1.) for i, s in enumerate(shots)]); k = L[0]["w"] > .5; T = _pv_table(L[0]["col"][k], L[0]["ratio"][k]) if k.sum() > 200 else None
+        M = a["M"]; r = R // 256; o = f32((r - 1) / 2); q = lambda I: gaussian_filter(_pv_small(I, 256), (2.5, 2.5, 0), mode="constant", truncate=2.5); k1 = q(M) + f32(1e-4); Gb = q(G * M) / k1; ratio = np.log((q(a["fit"](a["small"]) * M) / k1 + E) / (Gb + E)).clip(-.9, .9)
+        look = lambda I: _pp_sample(I, (at[:, 0] - o) / r, (at[:, 1] - o) / r); return dict(a, ratio=look(ratio), col=look(Gb), gain=np.zeros(3, f32))
+    for i, s in enumerate(shots):
+        s.setdefault("prio", .75 if i else 1.)
+    L = _pp_threads(ready, shots); k = L[0]["w"] > .5; T = _pv_table(L[0]["col"][k], L[0]["ratio"][k]) if k.sum() > 200 else None
     for v in L[1:]:
         k = v["w"] > .5
         if T and k.sum() > 200:
             v["gain"] = np.median(T(v["col"][k]) - v["ratio"][k], 0).astype(f32).clip(-.8, .8); v["view"].gain[:] = np.exp(v["gain"]).tolist()
-    win = np.stack([v["sc"] for v in L]).argmax(0); known = np.stack([v["w"] for v in L]).max(0) > .5; uv = UV[first]; col = _pp_sample(tb, uv[:, 0] * tb.shape[1] - f32(.5), uv[:, 1] * tb.shape[0] - f32(.5)); X = np.zeros((n, 3), f32)
+    win = np.stack([v["sc"] for v in L]).argmax(0); known = np.stack([v["w"] for v in L]).max(0) > .5; uv = m["UV"][first]; col = _pp_sample(tb, uv[:, 0] * tb.shape[1] - f32(.5), uv[:, 1] * tb.shape[0] - f32(.5)); X = np.zeros((n, 3), f32)
     for i, v in enumerate(L):
         k = known & (win == i); X[k] = v["ratio"][k] + v["gain"]; col[k] = v["col"][k]
     if known.sum() > 200:
         base = _pv_table(col[known], X[known])(col); X = base + _pv_spread(FW, n, known, np.where(known[:, None], X - base, 0))
     if up > 1:
-        H, W = H * up, W * up; tex = np.asarray(Image.fromarray(tex.astype(np.uint8)).resize((W, H), Image.BICUBIC), f32)
-    X = np.ascontiguousarray(X[inv], f32); out = tex.copy(); wm = np.full((H, W), -1, f32); good = sum(_pv_c("bake", UV, F, len(F), P, N, X, tex, H, W, (_PvView * len(L))(*[v["view"] for v in L]), len(L), "rows", out, wm, rows=H)); all_ = int((wm >= 0).sum())
-    _pv_c("bleed", out, wm, H, W, 23 * up); new = {m["kt"]: out}  # 조각 바깥 여백 (작게 볼 때 이음매에 옛 색이 비치지 않게)
+        tex = np.asarray(Image.fromarray(tex.astype(np.uint8)).resize((W * up, H * up), Image.BICUBIC), f32)
+    X = X[inv]; out, wm, good, all_ = _pv_bake(m, L, X, tex, up); new = {m["kt"]: out}
     if m["nm"] is not None and flat:
-        g = _pv_small(wm.clip(0), len(m["nm"]))[..., None] * f32(flat); new[m["kn"]] = m["nm"] * (1 - g) + np.array([128, 128, 255], f32) * g
-    return glb_set_images(glb, new, q), dict(iou=[v["iou"] for v in L], covered=round(good / max(1, all_), 3), tone=[round(float(k), 2) for k in np.exp(np.median(X, 0))])
+        new[m["kn"]] = _pv_flat(m["nm"], wm, flat)
+    return new, dict(iou=[v["iou"] for v in L], covered=round(good / max(1, all_), 3), tone=[round(float(k), 2) for k in np.exp(np.median(X, 0))])
 
 
-def glb_set_images(b, imgs, q=90):
-    """GLB 안의 그림 몇 장만 바꿔 끼움 {그림 번호: 배열} (모양·다른 맵은 그대로)"""
+def _pv_jpeg(a, **k):
+    f = io.BytesIO(); Image.fromarray(a).save(f, "JPEG", **(k or dict(quality=90, subsampling=0))); return f.getvalue()
+
+
+def _pv_u8(a):
     import numpy as np
-    jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); o = 20 + jl; bl = struct.unpack_from("<I", b, o)[0]; binc = b[o + 8:o + 8 + bl]
+    return np.rint(a.clip(0, 255)).astype(np.uint8)
 
-    def enc(a):
-        f = io.BytesIO(); Image.fromarray(np.rint(a.clip(0, 255)).astype(np.uint8)).save(f, "JPEG", quality=q, subsampling=0); return f.getvalue()
-    new = {j["images"][k]["bufferView"]: d for k, d in zip(imgs, _pp_threads(enc, imgs.values()))}; out = bytearray(); views = []
-    for k in imgs:
+
+def glb_put(b, new):
+    """GLB 안의 그림 몇 장만 바꿔 끼움 {그림 번호: JPEG} (모양·다른 맵은 그대로). gltfpack 으로 누른 것도 됨"""
+    jl = struct.unpack_from("<I", b, 12)[0]; j = json.loads(b[20:20 + jl]); o = 20 + jl; bl = struct.unpack_from("<I", b, o)[0]; binc = b[o + 8:o + 8 + bl]
+    for k in new:
         j["images"][k]["mimeType"] = "image/jpeg"
+    new = {j["images"][k]["bufferView"]: d for k, d in new.items()}; out = bytearray(); views = []
     for i, v in enumerate(j["bufferViews"]):
-        s = v.get("byteOffset", 0); data = new.get(i) or binc[s:s + v["byteLength"]]
-        out += b"\0" * (-len(out) % 4); nv = dict(v); nv["byteOffset"] = len(out); nv["byteLength"] = len(data); views.append(nv); out += data
+        x = (v.get("extensions") or {}).get("EXT_meshopt_compression"); z = x or v; s = z.get("byteOffset", 0); data = new.get(i) or binc[s:s + z["byteLength"]]
+        out += b"\0" * (-len(out) % 4); z = dict(z, byteOffset=len(out), byteLength=len(data)); views.append(dict(v, extensions={"EXT_meshopt_compression": z}) if x else z); out += data
     out += b"\0" * (-len(out) % 4); j["bufferViews"] = views; j["buffers"][0]["byteLength"] = len(out)
     js = json.dumps(j, separators=(",", ":")).encode(); js += b" " * (-len(js) % 4)
     return struct.pack("<III", 0x46546C67, 2, 28 + len(js) + len(out)) + struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(out), 0x004E4942) + bytes(out)
+
+
+def glb_pics(b):
+    """GLB 안에서 바탕색 · 요철 · 금속/거칠기 그림의 번호"""
+    j = json.loads(b[20:20 + struct.unpack_from("<I", b, 12)[0]]); m = j["materials"][0]; r = m["pbrMetallicRoughness"]; return [j["textures"][t["index"]]["source"] if t else None for t in (r.get("baseColorTexture"), m.get("normalTexture"), r.get("metallicRoughnessTexture"))]
 
 
 def stand_quat(glb):
@@ -624,8 +756,37 @@ def engine_of(quality, tune, views):
     return "pixal" if not views and (tune or {}).get("engine") != "trellis" and os.path.exists(PIXAL) else "trellis"
 
 
-def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=0.0):
-    """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계)
+def has(node, _seen={}):
+    """ComfyUI 에 그 노드가 있나: 되살아난 워커(FlashBoot)의 ComfyUI 는 예전 노드 파일만 읽은 채일 수 있음"""
+    if node not in _seen:
+        _seen[node] = node.encode() in api(f"/object_info/{node}")
+    return _seen[node]
+
+
+def overlap(wf, out):
+    """모양 정리와 색 계산을 겹쳐 돌리고, 모양과 그림들을 GLB 하나로 묶는 대신 되는 대로 out 이름의 파일로 받게 순서표를 바꿔 이음 (custom_nodes/dobj_fast.py). 값은 그대로 옮기므로 결과는 하던 것과 같고 시간만 줄어듦"""
+    size = wf["288"]["inputs"]["value"]; take = lambda i: [wf[i]["class_type"], {k: size if v == ["288", 0] else v for k, v in wf[i]["inputs"].items() if v == ["288", 0] or not isinstance(v, list)}]
+    plan = dict(remesh=take("241"), remesh_hi=take("500"), decimate=take("186"), unwrap=take("196"), normal=take("224"), normals=take("260"), file=take("285"), apply=["ApplyTextureToMesh", {}], size=size, out=out,
+                maps={k: v for k, v in dict(base_color=1.0, metallic=0.0, roughness=1.0, normal_map=0.5).items() if k in wf["210"]["inputs"]})
+    wf["800"] = {"class_type": "DobjMeshStart", "inputs": {"mesh": ["92", 0], "latent": wf["98"]["inputs"]["shape_latent"], "plan": json.dumps(plan)}}; wf["98"]["inputs"]["shape_latent"] = ["800", 1]
+    wf["801"] = {"class_type": "DobjColor", "inputs": {"job": ["800", 0], "voxel": wf["147"]["inputs"]["voxel_colors"]}}
+    if wf["299"]["class_type"] == "DobjPixalCond":  # 색 단계에만 쓰는 사진 특징은 모양 정리가 도는 사이에
+        wf["802"] = {"class_type": "DobjPixalCond", "inputs": dict(wf["299"]["inputs"], part="tex", after=["800", 1])}; wf["299"]["inputs"]["part"] = "shape"; wf["98"]["inputs"].update(positive=["802", 2], negative=["802", 3])
+    for n, i in enumerate([i for i in wf if wf[i]["class_type"] == "DobjPics"]):  # 7n4: 입힐 사진을 2048 로 자르는 것은 뒤에서
+        c = wf[wf[i]["inputs"]["pic"][0]]["inputs"]; wf[i] = {"class_type": "DobjPicsStart", "inputs": {"image": c["images"], "mask": c["masks"], "path": wf[i]["inputs"]["path"], **({"fov": wf["299"]["inputs"]["fov"]} if "fov" in wf["299"]["inputs"] else {}), "crop": json.dumps({k: v for k, v in c.items() if not isinstance(v, list)})}}
+        wf["801"]["inputs"][f"pics{n}"] = [i, 0]; [wf.pop(i[:-1] + k) for k in "123"]
+    for i in ("202", "241", "500", "186", "238", "196", "224", "147", "210", "260", "285", "322"):
+        wf.pop(i, None)
+
+
+def files(out):
+    """overlap 이 내놓은 파일들 -> 모양만 든 GLB, {그림 번호: 그림}"""
+    import numpy as np
+    raw = open(out + ".glb", "rb").read(); return raw, {k: np.load(out + s) for k, s in zip(glb_pics(raw), ("_b.npy", "_n.npy", "_m.npy")) if k is not None}
+
+
+def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=0.0, out=None):
+    """/comfyui/input/<name> 그림 -> GLB. ('stage', 이름, 비율) 을 내보내다가 끝에 ('glb', bytes, 느린 단계). out 을 주면 겹쳐 돌려서 더 빠름: 되는 대로 파일로 내놓고 끝에 ('files', out, 느린 단계)
     views: 같은 물체를 다른 쪽(뒤·옆)에서 찍은 사진 파일 이름들. faces: 면 수 (게임용으로 줄이거나 늘림, 요철은 노멀맵에 남음)
     f35: 앞 사진 파일에 적힌 렌즈(35mm 환산 mm, 모르면 0)"""
     q = dict(QUALITY.get(quality, QUALITY["fast"])); px = engine_of(quality, tune, views) == "pixal"
@@ -695,7 +856,7 @@ def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=
     pics = []
     if extra is not None and (not px or q.get("paint", True)):  # 입힐 사진들: 두 배로 또렷한 그림과 윤곽
         for i, c in enumerate(crops):
-            c = wf[c]["inputs"]; k = f"7{i}"; pics.append(f"/tmp/{name[:-4]}_{i}.npz")
+            c = wf[c]["inputs"]; k = f"7{i}"; pics.append(f"{out or tempfile.gettempdir() + chr(47) + name[:-4]}_{i}.npz")
             wf[k + "1"] = {"class_type": "MaskToImage", "inputs": {"mask": c["masks"]}}  # ComfyUI 0.50 의 자르기 노드는 윤곽을 안 내보내서, 윤곽 그림을 같은 자리로 한 번 더 자름(값은 제곱이 됨)
             wf[k + "2"] = {"class_type": "ImageCropToMask", "inputs": dict(c, images=[k + "1", 0])}
             wf[k + "3"] = {"class_type": "ImageCropToMask", "inputs": dict(c, width=2048, height=2048)}
@@ -710,9 +871,13 @@ def build(name, quality, seed, views=(), faces=None, tune=None, extra=None, f35=
         wf["87"]["inputs"]["batch_size"] = n; wf["119"]["inputs"]["resolution"] = "64"; wf["91"]["inputs"]["voxel"] = ["38", 0]
         wf["38"] = {"class_type": "DobjPick", "inputs": {"voxel": ["119", 0], **{f"mask{i}": wf[c]["inputs"]["masks"] for i, c in enumerate(crops)}}}
     wf["322"]["inputs"]["filename_prefix"] = f"dobj/{name[:-4]}"
+    if out and {"500", "224"} <= wf.keys() and "233" not in wf and has("DobjColor"):
+        overlap(wf, out)
     for kind, v, p in run(wf, 1500):
         if kind == "stage":
             yield kind, v, p
+        elif "801" in wf:
+            yield "files", out, p
         else:
             if pics:
                 import numpy as np
@@ -737,7 +902,7 @@ def photo(b, stem):
 
 def sweep():
     """끝난 작업의 사진·결과 파일을 지움: 손님 사진을 남기지 않고, 오래 켜진 워커의 디스크가 차지 않게"""
-    for f in glob.glob("/comfyui/input/dobj_*") + glob.glob("/comfyui/output/dobj/*"):
+    for f in glob.glob("/comfyui/input/dobj_*") + glob.glob("/comfyui/output/dobj/*") + glob.glob(tempfile.gettempdir() + "/dobj_" + "?" * 10 + "[._]*"):
         if "dobj_heat" not in f:
             try:
                 os.remove(f)
@@ -745,44 +910,107 @@ def sweep():
                 pass
 
 
-def model(inp):
+def model(inp, send=None):
+    """사진 -> GLB. early 를 부탁한 새 앱에는 모양 · 요철 · 색을 되는 대로 따로 보내고(색을 만드는 동안 모양이 먼저 감, 받는 쪽이 glb_put 처럼 끼움), 아니면 GLB 하나로 보냄"""
+    import numpy as np
     stem = f"dobj_{uuid.uuid4().hex[:10]}"; name, *views = [photo(b, stem + (f"_v{i}" if i else "")) for i, b in enumerate([inp["image"], *(inp.get("views") or [])[:3]])]
     f35 = inp.get("f35"); f35 = float(f35) if isinstance(f35, (int, float)) and 8 <= f35 <= 600 else 0.0
     seed = int(inp.get("seed") or random.randrange(1, 2 ** 31)); t = time.time()
-    tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else None
+    tune = inp.get("tune") if isinstance(inp.get("tune"), dict) else {}; flat = float(tune.get("flat", 0.6)); pack = inp.get("pack") == "meshopt"
     want = bool(inp.get("orient")) or inp.get("quality") == "pro"; px = engine_of(inp.get("quality"), tune, views) == "pixal"; extra = {} if want or px or views else None
-    for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), tune, extra, f35):
-        if kind == "stage":
-            yield {"type": "stage", "name": v, "p": p}
-        else:
-            glb, slow = v, p
-    orient = paint = None; pics = (extra or {}).get("pics")
-    if pics:
+    up = max(1, min(2, int(tune.get("up", QUALITY.get(inp.get("quality"), _FAST).get("up", 1))))); tmp = f"{tempfile.gettempdir()}/{stem}"; live = []; kj = dict(quality=88, optimize=True)
+
+    def shape(raw, yaw=0):  # 그림과 상관없는 뒷일: 돌리기 · 바닥에 세우기 · 모양 압축. 색을 입히는 동안 옆에서 함
+        g, o = rotate_glb(raw, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)]) if yaw else raw, None
+        if px:
+            g, o = settle(g, not want)
+        return (*(meshopt(g) if pack else (g, False)), o)  # 압축은 새 앱만 요청함 (옛 앱은 풀기 도구가 없어 원본을 받음)
+
+    def look(fov):  # Pixal3D 는 사진과 픽셀이 맞음: 카메라는 +Z 쪽, 거리 0.5/tan(화각/2)
+        d = 0.5 / math.tan(math.radians(fov) / 2); return dict(cam=(np.eye(3), d, d, 0.5, 0.5), ok=True)
+
+    def front(raw=None):
+        """사진 1장: 색이 나오기 전에 뒤에서 할 수 있는 것. 모양을 눌러 보내고, 사진이 덮는 만큼 요철을 눕혀 보냄"""
+        def wait(f):  # 만드는 도중에 나오는 파일
+            while not os.path.exists(tmp + f):
+                if not live:
+                    raise RuntimeError("파일이 안 나옴 " + f)
+                time.sleep(.01)
+            return tmp + f
+
+        def first():
+            g = shape(raw)
+            for x in parts("file", g[0], name="geo") if early else ():
+                send(x)
+            return g
+        raw = open(wait(".glb"), "rb").read(); g = SIDE.submit(first); m = _pv_mesh(raw); m["Q"] = m["P"]
+        with np.load(wait("_0.npz")) as z:
+            s = dict(look(float(z["fov"])), pic=z["pic"].astype(np.float32), mask=np.sqrt(z["mask"].astype(np.float32) / 255), prio=1.)
+        nm = np.load(wait("_n.npy")).astype(np.float32); n = len(nm) * up; j = _pv_jpeg(_pv_u8(_pv_flat(nm, _pv_bake(m, [_pv_see(m, s)], np.zeros_like(m["P"]), np.zeros((n, n, 3), np.float32), up)[1], flat))); m["nm"] = None
+        for x in parts("file", j, name=f"img{glb_pics(g.result()[0])[1]}") if early else ():
+            send(x)
+        return m, s, g, j
+    for out in [tmp] * bool(tune.get("paint", True)) + [None]:
+        early = send and px and out and pack and inp.get("early"); live[:] = [1]; ex = ThreadPoolExecutor(1); f = ex.submit(front) if out and px else None
+        try:
+            for kind, v, p in build(name, inp.get("quality"), seed, views, inp.get("faces"), tune, extra, f35, out):
+                if kind == "stage":
+                    yield {"type": "stage", "name": v, "p": p}
+                else:
+                    glb, slow = v, p
+            live.clear(); made = round(time.time() - t, 1); orient = paint = side = None; arr = {}; new = {}; raw = glb; fast = px and kind == "files"
+            if kind == "files":
+                raw, arr = files(tmp)
+            if fast:
+                m, s, side, nj = f.result()
+            break
+        except Exception as e:  # 새 길이 막히면 하던 순서로 처음부터 (먼저 보낸 모양은 받는 쪽이 버림)
+            if not out:
+                raise
+            print("model", type(e).__name__, str(e)[:300], flush=True)
+        finally:
+            live.clear(); ex.shutdown(wait=False)
+    if views and kind == "files":
+        extra.update(pics=[], up=up)
+        for i in range(1 + len(views)):
+            with np.load(f"{tmp}_{i}.npz") as z:
+                extra["pics"].append((z["pic"].astype(np.float32), np.sqrt(z["mask"].astype(np.float32) / 255)))
+    pics = (extra or {}).get("pics")
+    if pics or fast:
         yield {"type": "stage", "name": "사진 색 입히는 중"}
         try:
-            import numpy as np
-            t2 = time.time(); m = _pv_mesh(glb); flat = float((tune or {}).get("flat", 0.6)); yaw = 0
-            if px:  # Pixal3D 는 사진과 픽셀이 맞음: 카메라는 +Z 쪽, 거리 0.5/tan(화각/2)
-                d = 0.5 / math.tan(math.radians(extra["fov"]) / 2); m["Q"] = m["P"]; shots = [dict(cam=(np.eye(3), d, d, 0.5, 0.5), ok=True)]
+            t2 = time.time()
+            if fast:
+                shots = [s]; arr.pop(m["kn"]); m["tex"] = arr[m["kt"]].astype(np.float32)
             else:
-                shots = fit_photos(m, pics); yaw = -shots[0]["yaw"] - (0 if want else math.pi / 2); orient = {"yaw": round(math.degrees(yaw)) % 360, "shots": [{k: v for k, v in s.items() if k in ("same", "iou", "sure", "ok")} for s in shots]}
-            t3 = time.time(); use = [dict(s, pic=p, mask=k) for s, (p, k) in zip(shots, pics) if s["ok"]] if (tune or {}).get("paint", True) else []
+                side = SIDE.submit(shape, raw) if px else None; m = _pv_mesh(raw)
+                if arr:
+                    m["tex"], m["nm"] = (arr[m[k]].astype(np.float32) for k in ("kt", "kn"))
+                if px:
+                    m["Q"] = m["P"]; shots = [look(extra["fov"])]
+                else:
+                    shots = fit_photos(m, pics); yaw = -shots[0]["yaw"] - (0 if want else math.pi / 2); orient = {"yaw": round(math.degrees(yaw)) % 360, "shots": [{k: v for k, v in s.items() if k in ("same", "iou", "sure", "ok")} for s in shots]}; side = SIDE.submit(shape, raw, yaw)
+            t3 = time.time(); use = shots if fast else [dict(s, pic=p, mask=k) for s, (p, k) in zip(shots, pics) if s["ok"]] if tune.get("paint", True) else []
             if use:
-                glb, paint = photo_paint(glb, m, use, flat=flat, up=extra["up"])
+                new, paint = photo_paint(m, use, flat=flat, up=up)
             elif shots[0].get("gain", 1) > 1.02:  # 못 맞췄으면 사진만큼 밝히기만 (여러 장 결과는 사진보다 어두울 때가 많음)
-                glb = glb_set_images(glb, {m["kt"]: (m["tex"] + 24) * min(2.5, shots[0]["gain"]) - 24})
-            paint = dict(paint or {}, secs=[round(t3 - t2, 2), round(time.time() - t3, 2)]); glb = rotate_glb(glb, [0, math.sin(yaw / 2), 0, math.cos(yaw / 2)]) if yaw else glb
+                new = {m["kt"]: (m["tex"] + 24) * min(2.5, shots[0]["gain"]) - 24}
+            paint = dict(paint or {}, secs=[round(t3 - t2, 2), round(time.time() - t3, 2)])
         except Exception as e:  # 입히기가 실패해도 원래 결과는 보낸다
             paint = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
-    if px:
-        glb, orient = settle(glb, not want)
-    packed = False
-    if inp.get("pack") == "meshopt":  # 새 앱만 요청함 (옛 앱은 풀기 도구가 없어 원본을 받음)
-        glb, packed = meshopt(glb)
-    n = (len(base64.b64encode(glb)) + 949_999) // 950_000
-    yield {"type": "info", "bytes": len(glb), "secs": round(time.time() - t, 1), "parts": n, "pack": "meshopt" if packed else "",
+    glb, packed, o = side.result() if side else shape(raw); orient = o or orient; at = dict(zip(glb_pics(raw), glb_pics(glb)))
+    jobs = {**{k: (v, kj) for k, v in arr.items()}, **{k: (v, {}) for k, v in new.items()}}; put = dict(zip(jobs, _pp_threads(lambda x: _pv_jpeg(x[0] if x[0].dtype == np.uint8 else _pv_u8(x[0]), **x[1]), jobs.values())))
+    if fast:
+        put[m["kn"]] = nj
+    put = {at[k]: v for k, v in put.items()}; info = {}
+    if early:  # 모양과 요철은 이미 갔으므로 나머지만
+        out = [x for k, v in put.items() if k != at[m["kn"]] for x in parts("file", v, name=f"img{k}")]; info["files"] = ["geo", *(f"img{k}" for k in put)]; size = len(glb) + sum(map(len, put.values()))
+    else:
+        glb = glb_put(glb, put) if put else glb; out = list(parts("glb", glb)); size = len(glb)
+    yield from out if early else ()
+    yield {"type": "info", "bytes": size, "secs": round(time.time() - t, 1), "made": made, "parts": len(out), "pack": "meshopt" if packed else "", **info,
            "slow": slow, "cu130": os.path.exists(CU130), "orient": orient, "quality": inp.get("quality") or "fast", "engine": "pixal" if px else "trellis", "paint": paint, "load": round(os.getloadavg()[0]), **HOST}  # load: 기계 전체가 바쁜 정도 (cpus 에 가까우면 CPU 일이 몇 배 느려짐)
-    yield from parts("glb", glb)
+    yield from () if early else out
 
 
 def llm(prompt, seed, n=900):
@@ -832,20 +1060,28 @@ def scene(inp):
         label = f"물체 만드는 중 {k}/{len(makes)}"
         yield {"type": "stage", "name": label}
         try:
-            _, pics = draw(it["prompt"], 1, seed + k)
+            _, pics, _ = draw(it["prompt"], 1, seed + k)
             name = f"dobj_{uuid.uuid4().hex[:10]}.png"
             Image.open(io.BytesIO(pics[0])).convert("RGB").save(f"/comfyui/input/{name}")
-            for kind, v, p in build(name, "fast", seed + k):
-                if kind == "stage":
-                    yield {"type": "stage", "name": f"{label}: {v}", "p": p}
-                else:
-                    glb = settle(v, True)[0] if engine_of("fast", None, ()) == "pixal" else v
+            for out in (f"{tempfile.gettempdir()}/{name[:-4]}", None):
+                try:
+                    for kind, v, p in build(name, "fast", seed + k, out=out):
+                        if kind == "stage":
+                            yield {"type": "stage", "name": f"{label}: {v}", "p": p}
+                    break
+                except Exception as e:  # 겹쳐 돌리다 막히면 하던 순서로
+                    if not out:
+                        raise
+                    print("scene", str(e)[:200], flush=True)
+            if kind == "files":
+                v, arr = files(out); v = glb_put(v, {i: _pv_jpeg(a, quality=88, optimize=True) for i, a in arr.items()})
+            glb = settle(v, True)[0] if engine_of("fast", None, ()) == "pixal" else v
             open(f"{d}/objects/{it['id']}.glb", "wb").write(meshopt(glb)[0])
         except Exception as e:  # 물체 하나가 실패해도 장면은 보낸다 (앱은 없는 파일을 건너뜀)
             yield {"type": "warn", "message": f"{it.get('prompt', '')}: {str(e)[:200]}"}
-    files = sorted(os.path.relpath(os.path.join(r, f), d).replace(os.sep, "/") for r, _, fs in os.walk(d) for f in fs)
-    yield {"type": "info", "secs": round(time.time() - t, 1), "files": files, **HOST}
-    for rel in files:
+    names = sorted(os.path.relpath(os.path.join(r, f), d).replace(os.sep, "/") for r, _, fs in os.walk(d) for f in fs)
+    yield {"type": "info", "secs": round(time.time() - t, 1), "files": names, **HOST}
+    for rel in names:
         yield from parts("file", open(f"{d}/{rel}", "rb").read(), name=rel)
     shutil.rmtree(d, ignore_errors=True)
 
@@ -853,6 +1089,7 @@ def scene(inp):
 # ---- 미리 데우기 (2026-12-30) ---------------------------------------------------------------
 # 새로 켜진 워커의 첫 3D 는 계산(H100 10초 남짓)보다 모델 올리기 · 첫 계산 준비가 길다. 앱을 열거나 사진을 고를 때 오는 warm 요청에 답한 뒤,
 # 뒤에서 막대 하나를 실제로 만들어 본다. 진짜 일이 오면 바로 비켜 준다(올려 둔 모델은 남음).
+SIDE = ThreadPoolExecutor(1)
 HEAT = {"done": set(), "stop": False, "t": None}
 
 
@@ -872,7 +1109,7 @@ def preheat(kinds):
                 break
             if k in HEAT["done"]:
                 continue
-            for _ in [draw("a red toy ball", 1, 1)] if k == "images" else build("dobj_heat.png", "fast", 1, ["dobj_heat.png"] if k == "views" else ()):
+            for _ in [draw("a red toy ball", 1, 1)] if k == "images" else build("dobj_heat.png", "fast", 1, ["dobj_heat.png"] if k == "views" else (), out=f"{tempfile.gettempdir()}/dobj_heat"):
                 pass
             HEAT["done"].add(k)
     except Exception as e:  # 비켜 준 것(중단)도 여기로 온다
@@ -912,11 +1149,11 @@ def _run(job):
                 want = inp.get("heat") if isinstance(inp.get("heat"), list) else ["model", "views"]
                 HEAT.update(stop=False, t=threading.Thread(target=preheat, args=([k for k in want if k in ("images", "model", "views")],), daemon=True)); HEAT["t"].start()
         elif mode == "images":
-            yield from images(inp)
+            yield from at_once(job, lambda send: images(inp))
         elif mode == "model":
-            yield from at_once(job, model(inp))
+            yield from at_once(job, lambda send: ahead(model(inp, send)))
         elif mode == "scene":
-            yield from at_once(job, scene(inp))
+            yield from at_once(job, lambda send: scene(inp))
         else:
             raise ValueError(f"모르는 mode: {mode}")
         yield {"type": "end"}

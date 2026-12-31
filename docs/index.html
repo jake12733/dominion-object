@@ -153,7 +153,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <div id="cands" class="hide">
     <div id="en"></div>
     <div class="grid" id="grid"></div>
-    <div class="row seg" id="qual"><button data-q="fast" class="on">빠르게 (보통 20~30초)</button><button data-q="high">고품질 (보통 30~40초)</button></div>
+    <div class="row seg" id="qual"><button data-q="fast" class="on">빠르게 (보통 10~20초)</button><button data-q="high">고품질 (보통 20초 안팎)</button></div>
     <div class="row"><select id="faces" title="면 수"><option value="">면 수: 기본</option><option value="10000">1만 (모바일 게임)</option><option value="50000">5만 (게임)</option><option value="300000">30만</option><option value="1000000">100만 (최대)</option></select><span class="hint">면을 줄여도 자잘한 요철은 노멀맵에 남습니다</span></div>
     <div class="row"><button class="main" id="to3d" disabled>이 그림으로 3D 만들기</button><button id="again">다른 그림 4장</button></div>
   </div>
@@ -184,7 +184,7 @@ model-viewer { width:100%; height:min(70vh,540px); border-radius:16px; --poster-
   <div class="row"><button class="main" id="save">저장</button><button id="test">연결 시험</button><button id="pair">폰 연결 QR</button></div>
   <div id="setMsg" class="hint"></div>
   <div id="qr" class="row"></div>
-  <p class="hint">처음 만들 때는 서버가 깨어나느라 30초~1분 더 걸립니다. 쉬는 서버는 몇 분 뒤 저절로 꺼져서 돈이 들지 않습니다.</p>
+  <p class="hint">쉬던 서버를 깨울 때는 0~20초, 새 기계를 배정받으면 30초~1분 더 걸립니다. 쉬는 서버는 몇 분 뒤 저절로 꺼져서 돈이 들지 않습니다.</p>
   <p class="hint">앱 받기: <a href="https://github.com/jake12733/dominion-object/releases/latest/download/dominion-object.apk">안드로이드 APK</a> · PC는 크롬·엣지에서 위 [앱 설치] · 아이폰은 사파리 공유 → 홈 화면에 추가</p>
 </section>
 </main>
@@ -201,26 +201,65 @@ function tab(t) { document.querySelectorAll('nav button').forEach((x) => x.class
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 진행 확인은 잠깐 끊겨도(망 흔들림, 429·5xx) 몇 번 다시 묻는다. 한 번 실패로 만든 결과를 버리지 않게
-async function rpRetry(p) { for (let k = 0; ; k++) { try { return await rp(p); } catch (e) { if (k >= 5 || /401|설정/.test(e.message)) throw e; await sleep(1500 * (k + 1)); } } }
-async function rp(p, body) {
+async function rpRetry(p, signal) { for (let k = 0; ; k++) { try { return await rp(p, undefined, signal); } catch (e) { if (k >= 5 || signal?.aborted || /401|설정/.test(e.message)) throw e; await sleep(1500 * (k + 1)); } } }
+async function rp(p, body, signal) {
   if (!cfg.endpoint || !cfg.key) { tab('set'); throw new Error('설정에서 서버 연결 정보를 먼저 넣어 주세요'); }
-  const r = await fetch(API + cfg.endpoint + p, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(API + cfg.endpoint + p, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal });
   if (!r.ok) throw new Error('서버 응답 ' + r.status + (r.status === 401 ? ' (API 키 확인)' : ''));
   return r.json();
 }
-// 작업을 넣고 /stream 으로 조각을 받아 하나씩 넘긴다
+// 작업을 넣고 두 길로 조각을 받아 먼저 온 것을 하나씩 넘긴다. 바로 받기(near): 워커가 연 문에서 만들어지는 대로, 세 줄로. 가끔 막히는 길이라
+// RunPod 을 거치는 길(/stream, 1~3초 늦음)도 같이 봄: 바로 받기가 안 되면 여러 손이 미리 기다렸다 나눠 받는다 (한 손이 차례로 받으면 2초 더 걸림).
+// 줄 것이 없으면 RunPod 이 대답을 10초쯤 붙잡고 있으므로 손끼리 기다리지 않고 온 것부터 넘기고, 다 왔으면 남은 손은 바로 끊는다
 async function* job(input, wait = setStage) {
-  const { id } = await rp('/run', { input }); abort = { id, stop: false };
-  const t0 = Date.now(); let n = 1;   // 결과가 나오면(info) 한꺼번에 여럿이 받음: 조각(1MB) 하나에 2초씩 차례로 받으면 다 만든 뒤에도 4~8초를 더 기다림
-  for (;;) {
-    if (abort.stop) { rp('/cancel/' + id, {}).catch(() => {}); throw new Error('취소했습니다'); }
-    const rs = await Promise.all(Array.from({ length: n }, () => rpRetry('/stream/' + id))), got = rs.flatMap((s) => s.stream || []), end = rs.map((s) => s.status).find((x) => ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(x));
-    if (rs[0].status === 'IN_QUEUE') wait(Date.now() - t0 > 8000 ? '서버 깨우는 중 (처음 한 번 30초~1분)' : '차례 기다리는 중');
-    for (const it of got) { const o = it.output; if (o?.type === 'error') throw new Error(o.message); if (o?.type === 'info') n = Math.min(8, o.parts || 8); yield o; }
-    if (end && end !== 'COMPLETED') throw new Error('작업이 멈췄습니다: ' + end);
-    if (end && (n === 1 || !got.length)) return;   // 여럿이 받는 중이면 남은 조각이 없을 때까지
-    if (!got.length) await sleep(n > 1 ? 300 : 1200);
-  }
+  const { id } = await rp('/run', { input: { ...input, near: 1 } }), t0 = Date.now(), box = [], cut = new AbortController(), have = {}; abort = { id, stop: false };
+  let want = 1, hands = 0, info = null, last = false, end = '', bad = null, direct = 0, wake = () => {};
+  const whole = () => (info.files || ['glb']).every((f) => have[f] && have[f].size === have[f].n);
+  const hand = async () => {
+    try {
+      for (;;) {
+        const s = await rpRetry('/stream/' + id, cut.signal), got = s.stream || [];
+        if (s.status === 'IN_QUEUE') wait(Date.now() - t0 > 8000 ? '서버 깨우는 중 (길면 1분)' : '차례 기다리는 중');
+        if (['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(s.status)) end = s.status;
+        box.push(...got.map((x) => x.output)); wake();
+        if (end && !got.length) return;
+        if (!got.length) await sleep(s.status === 'IN_QUEUE' ? 1200 : 300);
+      }
+    } catch (e) { bad ||= e; } finally { hands--; wake(); }
+  };
+  const near = async (url) => {
+    let ok = 0, rest = '';
+    try {
+      const r = await fetch(url, { signal: cut.signal, cache: 'no-store' }); direct += ok = +r.ok; const rd = r.body.pipeThrough(new TextDecoderStream()).getReader();
+      for (let v; ok && !(v = await rd.read()).done;) { const l = (rest + v.value).split('\n'); rest = l.pop(); if (l.length) { box.push(...l.map((x) => ({ ...JSON.parse(x), direct: 1 }))); wake(); } }
+    } catch { } finally { direct -= ok; }
+  };
+  try {
+    for (;;) {
+      while (hands < want && !end && !bad) { hands++; hand(); }
+      while (box.length) {
+        const o = box.shift(), part = ['glb', 'file', 'image'].includes(o?.type); if (o?.type === 'error') throw new Error(o.message);
+        if (o?.type === 'near') { for (const k of [0, 1, 2]) near(o.url + '?' + k); continue; }
+        if (o?.type === 'info') info = o; if (o?.type === 'end') last = true;
+        if (part) { const h = have[o.name || 'glb'] ||= new Set(); if (h.has(o.i)) continue; h.add(o.i); h.n = o.n; }
+        if (part || o?.type === 'info' ? !o.direct : o?.type === 'stage' && /색|텍스처/.test(o.name) && !direct) want = 12;   // 바로 받기가 없거나 늦음
+        yield o;
+      }
+      if (abort.stop) { rp('/cancel/' + id, {}).catch(() => {}); throw new Error('취소했습니다'); }
+      if (info ? whole() : last && want < 2) return;   // 여러 손이 받으면 끝 신호(end)가 info 보다 먼저 올 수 있음: 파일이 오던 일이면 info 를 기다림
+      if (bad) throw bad;
+      if (end && end !== 'COMPLETED') throw new Error('작업이 멈췄습니다: ' + end);
+      if (end && !hands) return;
+      if (!(hands < want && !end)) await new Promise((r) => { wake = r; setTimeout(r, 400); });
+    }
+  } finally { cut.abort(); }
+}
+// 모양만 든 GLB 에 그림들을 끼운다: 서버가 색을 만드는 동안 모양을 먼저 보내 준다 (worker/handler.py 의 glb_put 과 같은 일)
+function glbPut(g, pics) {
+  const n = new DataView(g.buffer).getUint32(12, true), j = JSON.parse(new TextDecoder().decode(g.subarray(20, 20 + n))), out = [g.subarray(28 + n)]; let at = out[0].length;
+  for (const [k, b] of pics) { const v = j.bufferViews[j.images[k].bufferView], pad = -b.length & 3; j.images[k].mimeType = 'image/jpeg'; v.byteOffset = at; v.byteLength = b.length; out.push(b, new Uint8Array(pad)); at += b.length + pad; }
+  j.buffers[0].byteLength = at; let js = JSON.stringify(j); js += ' '.repeat(-new TextEncoder().encode(js).length & 3); const m = new TextEncoder().encode(js).length, u32 = (...v) => new Uint8Array(new Uint32Array(v).buffer);
+  return new Blob([u32(0x46546C67, 2, 28 + m + at, m, 0x4E4F534A), js, u32(at, 0x004E4942), ...out], { type: 'model/gltf-binary' });
 }
 let tick = null;
 const H = holo($('#holo')), SH = holo($('#sholo')), reveal = (s) => { const e = $(s); e.classList.remove('reveal'); void e.offsetWidth; e.classList.add('reveal'); };   // 만드는 동안 홀로그램 · 다 되면 훑으며 나타남
@@ -245,7 +284,7 @@ async function makeImages() {
     for await (const o of job({ mode: 'images', prompt: text, count: 4 })) {
       if (o.type === 'stage') setStage(o.name, .2);
       if (o.type === 'prompt') $('#en').textContent = o.text;
-      if (o.type === 'image') { const im = new Image(); im.src = 'data:image/jpeg;base64,' + o.jpg; im.onclick = () => choose(im); $('#grid').append(im); bar(.2 + .2 * (o.i + 1)); if (o.i === 0) choose(im); }
+      if (o.type === 'image') { const im = new Image(); im.src = 'data:image/jpeg;base64,' + o.jpg; im.onclick = () => choose(im); $('#grid').append(im); bar(.2 + .2 * (o.i + 1)); if (o.i === 0) choose(im); if ($('#grid').children.length === o.n) break; }   // 다 왔으면 서버의 마무리(1초)는 안 기다림
     }
   } catch (e) { fail(e); } finally { busy(false); }
 }
@@ -285,17 +324,17 @@ $('#photo').onchange = async (ev) => {
 };
 
 $('#to3d').onclick = async () => {
-  if (!pick) return; busy(true, pick); const chunks = [], all = () => info && chunks.filter(Boolean).length === info.parts; let info = null;
+  if (!pick) return; busy(true, pick); const got = {}, bytes = (f) => Uint8Array.from(atob(got[f].join('')), (c) => c.charCodeAt(0)); let info = null;
   try {
-    for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, f35, faces: +$('#faces').value || undefined, quality, pack: 'meshopt' })) {
+    for await (const o of job({ mode: 'model', image: pick.split(',')[1], views, f35, faces: +$('#faces').value || undefined, quality, pack: 'meshopt', early: 1 })) {
       if (o.type === 'stage') setStage(o.name + (o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''), at(o.name, o.p));   // 단계가 지날수록 홀로그램이 모임
       if (o.type === 'info') { info = o; setStage('받는 중', .9); }
-      if (o.type === 'glb') { chunks[o.i] = o.data; bar(.9 + .1 * chunks.filter(Boolean).length / o.n); }
-      if (all()) break;
+      if (o.type === 'glb' || o.type === 'file') { const a = got[o.name || 'glb'] ||= []; a[o.i] = o.data; a.n = o.n; if (info) bar(.95); }
     }
-    if (!all()) throw new Error('모델을 다 받지 못했습니다. 다시 시도해 주세요');
-    const bin = Uint8Array.from(atob(chunks.join('')), (c) => c.charCodeAt(0));
-    const rec = { id: Date.now(), title: $('#prompt').value.trim().slice(0, 60) || '모델', glb: new Blob([bin], { type: 'model/gltf-binary' }), thumb: await shrink(await (await fetch(pick)).blob(), 512), secs: info.secs, quality, created: new Date().toISOString() };
+    const need = info?.files || ['glb'];   // 새 길: 모양(geo)과 그림들(img0…)이 따로 옴. 옛 길: GLB 하나
+    if (!info || need.some((f) => got[f]?.filter(Boolean).length !== got[f]?.n || !got[f])) throw new Error('모델을 다 받지 못했습니다. 다시 시도해 주세요');
+    const glb = info.files ? glbPut(bytes('geo'), need.slice(1).map((f) => [+f.slice(3), bytes(f)])) : new Blob([bytes('glb')], { type: 'model/gltf-binary' });
+    const rec = { id: Date.now(), title: $('#prompt').value.trim().slice(0, 60) || '모델', glb, thumb: await shrink(await (await fetch(pick)).blob(), 512), secs: info.secs, quality, created: new Date().toISOString() };
     await db('put', rec); open(rec);
   } catch (e) { fail(e); } finally { busy(false); }
 };

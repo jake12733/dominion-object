@@ -32,21 +32,25 @@ const rp = async (p, body) => {
     await new Promise((ok) => setTimeout(ok, 1500 * (k + 1)));
   }
 };
-// 작업을 넣고 /stream 으로 조각을 받는다. stage 는 화면에, 나머지는 모아 돌려준다
+// 작업을 넣고 /stream 으로 조각을 받는다. stage 는 화면에, 나머지는 모아 돌려준다. 끝나갈 때(색)부터는 여덟 손이 받음: 줄 것이 없으면 RunPod 이 대답을 10초쯤 붙잡고 있어서, 손끼리 기다리지 않게
 async function job(input) {
-  const { id } = await rp('/run', { input }); const out = []; let n = 1; // 결과가 나오면(info) 조각을 여럿이 한꺼번에 받음
-  for (;;) {
-    const rs = await Promise.all(Array.from({ length: n }, () => rp('/stream/' + id))), got = rs.flatMap((s) => s.stream || []), end = rs.map((s) => s.status).find((x) => ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(x));
-    for (const { output: o } of got) {
-      if (!o) continue;
-      if (o.type === 'info') n = Math.min(8, o.parts || 8);
-      if (o.type === 'stage') process.stderr.write(`\r${o.name}${o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''}          `);
-      else if (o.type === 'error') throw new Error(o.message);
-      else out.push(o);
+  const { id } = await rp('/run', { input }), out = [], all = []; let end = '', bad = null;
+  const hand = async () => {
+    for (;;) {
+      const s = await rp('/stream/' + id), got = s.stream || []; if (['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(s.status)) end = s.status;
+      for (const { output: o } of got) {
+        if (!o) continue;
+        if (o.type === 'info' || /색|텍스처/.test(o.name)) while (all.length < 8) more();
+        if (o.type === 'stage') process.stderr.write(`\r${o.name}${o.p != null ? ' ' + Math.round(o.p * 100) + '%' : ''}          `);
+        else if (o.type === 'error') throw new Error(o.message);
+        else out.push(o);
+      }
+      if (end && !got.length) return;
+      if (!got.length) await new Promise((ok) => setTimeout(ok, all.length > 1 ? 300 : 800));
     }
-    if (end && (end !== 'COMPLETED' || n === 1 || !got.length)) { process.stderr.write('\n'); if (end !== 'COMPLETED') throw new Error(end); return out; }
-    if (!got.length) await new Promise((ok) => setTimeout(ok, n > 1 ? 300 : 800));
-  }
+  }, more = () => all.push(hand().catch((e) => { bad ||= e; end ||= 'FAILED'; }));
+  more(); for (let i = 0; i < all.length; i++) await all[i];
+  process.stderr.write('\n'); if (bad || end !== 'COMPLETED') throw bad || new Error(end); return out;
 }
 const b64 = (f) => readFileSync(f).toString('base64');
 const t0 = Date.now();
@@ -66,7 +70,7 @@ if (opt.scene) {
     console.log('영어 설명:', r.find((o) => o.type === 'prompt')?.text);
   }
   const r = await job({ mode: 'model', image, views: (opt.views ? opt.views.split(',') : []).map(b64), quality: opt.q, faces: opt.faces && +opt.faces, seed: opt.seed && +opt.seed });
-  const info = r.find((o) => o.type === 'info'), parts = r.filter((o) => o.type === 'glb').sort((x, y) => x.i - y.i);
+  const info = r.find((o) => o.type === 'info'), parts = Object.values(Object.fromEntries(r.filter((o) => o.type === 'glb').map((o) => [o.i, o])));
   if (!info || parts.length !== info.parts) throw new Error('모델을 다 받지 못했습니다');
   const name = opt.o || 'model.glb';
   writeFileSync(name, Buffer.from(parts.map((p) => p.data).join(''), 'base64'));

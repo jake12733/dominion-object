@@ -3,24 +3,29 @@
 #    "No valid execution plans built" 로 죽는다. ComfyUI 의 SDPA 순서에서 cuDNN 만 뺀다.
 # 2) 서버리스 컨테이너는 CPU 가 224개로 보이지만 실제 몫(cgroup)은 그보다 훨씬 적다. scipy 등이 224개 스레드를 띄우면
 #    몫을 넘겨 멈칫거려 텍스처 굽기가 2초 -> 25초로 느려진다. start.sh 가 넘긴 몫(DOBJ_CPUS)을 CPU 수로 알려 준다.
-# 3) ComfyUI 의 모양 정리·굽기 노드에서 되풀이하거나 돌아가는 일 줄이기 (한 번에 4초 안팎, 결과는 같음): _Jpeg, _remesh, _raster
-import os
-import comfy.ops
+# 3) ComfyUI 의 모양 정리·굽기 노드에서 되풀이하거나 돌아가는 일 줄이기 (한 번에 4초 안팎, 결과는 같음): _Jpeg, _remesh, _raster, _crossed
+# 4) ComfyUI 는 지난 작업들의 결과를 컴퓨터 메모리가 모자랄 때까지 들고 있는데 GPU 에 있는 것은 세지 않는다: 사진 특징(한 번에 3.7GB)이 쌓여,
+#    한 워커가 열댓 번 만들면 GPU 가 차서 그 뒤로 모두 실패했음. 작업을 시작할 때 GPU 에 있는 지난 결과를 버린다 (불러 둔 모델은 그대로): _clean
+# 5) 한 작업에 GPU 드라이버를 천 번쯤 불렀는데, 같은 기계의 다른 손님이 드라이버를 붙잡고 있으면 그동안 우리도 멈춘다(스무 번에 한 번쯤 17~22초). 메모리를 돌려줬다 다시 빌리고 빈자리를 되묻는 것이 거의 다라서,
+#    80GB 급에서는 들고 있고 덜 묻는다: _drop, _room, _total, _pool. 미리 크게 빌려 두는 것은 dobj_fast.py
+import ctypes, os, tempfile, threading
+import torch
+import comfy.model_management as mm, comfy.ops, nodes
 from torch.nn.attention import SDPBackend
 
 if isinstance(getattr(comfy.ops, "SDPA_BACKEND_PRIORITY", None), list):
     comfy.ops.SDPA_BACKEND_PRIORITY[:] = [b for b in comfy.ops.SDPA_BACKEND_PRIORITY if b != SDPBackend.CUDNN_ATTENTION]
 _n = int(os.environ.get("DOBJ_CPUS") or 0)
 if _n > 0:
-    os.cpu_count = lambda: _n
+    os.cpu_count = lambda n=_n: n
 
 
 class _Jpeg:  # GLB 에 넣을 텍스처(2048 세 장)를 PNG 로 눌렀다가 handler.py 가 풀어 JPEG 로 바꾸는 데 2초: save_glb 에 그림 대신 이것을 넘겨 처음부터 JPEG 로 (파일 안의 형식 이름은 handler.py 의 glb_jpeg 가 고침)
-    def __init__(self, im):
-        self.im = im
+    def __init__(self, im):  # 세 장을 동시에 누름. 진짜 파일에 써야 Pillow 가 다른 줄도 돌게 놓아준다 (메모리에 쓰면 차례로 도는 것과 같음)
+        self.f, self.t = tempfile.TemporaryFile(), threading.Thread(target=lambda: im.save(self.f, "JPEG", quality=88, optimize=True)); self.t.start()
 
     def save(self, f, **_):
-        self.im.save(f, "JPEG", quality=88, optimize=True)
+        self.t.join(); assert self.f.tell(), "JPEG 저장 실패"; self.f.seek(0); f.write(self.f.read()); self.f.close()
 
 
 def _save_glb(old, *a, **k):
@@ -40,27 +45,105 @@ def _remesh(old, v, f, smooth_iters=0, _last=[], **k):
 SO = os.environ.get("DOBJ_DIR", "/runpod-volume/dobj") + "/bin/paint.so"  # native/paint.c
 
 
-def _raster(old, faces, uvs, size):
-    """펼친 그림의 칸마다 어느 삼각형의 어디인가: GPU 로 조각 1024개를 돌며 1초 넘게 걸리는 것을 CPU 로 0.1초에 (색과 요철을 구울 때 한 번씩 부름)"""
+def paint_so():
+    """native/paint.c 의 함수들. 배포하며 볼륨의 파일을 바꿔도 안 죽게 복사본을 염"""
+    import ctypes, shutil
+    if not hasattr(paint_so, "so"):
+        assert " avx2 " in open("/proc/cpuinfo").read(), "AVX2 없음"; h, p = tempfile.mkstemp("-paint.so"); os.close(h); shutil.copyfile(SO, p); paint_so.so = ctypes.CDLL(p)
+    return paint_so.so
+
+
+def _raster(old, faces, uvs, size, _last=[], _one=threading.Lock()):
+    """펼친 그림의 칸마다 어느 삼각형의 어디인가: GPU 로 조각 1024개를 돌며 1초 넘게 걸리는 것을 CPU 로 0.1초에. 색과 요철을 구울 때 한 번씩 부르므로 두 번째는 앞의 것을 그대로 줌"""
     try:
-        import ctypes, shutil, tempfile, torch, numpy as np, comfy.model_management as mm
+        import ctypes, torch, numpy as np, comfy.model_management as mm
         from concurrent.futures import ThreadPoolExecutor
-        if not hasattr(_raster, "f"):
-            assert " avx2 " in open("/proc/cpuinfo").read(), "AVX2 없음"; h, p = tempfile.mkstemp("-paint.so"); os.close(h); shutil.copyfile(SO, p); _raster.f = ctypes.CDLL(p).raster  # 배포하며 볼륨의 파일을 바꿔도 안 죽게 복사본을 염
-        W = int(size); F, U, T, B = np.ascontiguousarray(faces, np.int32), np.ascontiguousarray(uvs, np.float32), np.full((W, W), -1, np.int32), np.zeros((W, W, 3), np.float32); q = [ctypes.c_void_p(a.ctypes.data) for a in (U, F, T, B)]; cut = np.linspace(0, W, 17).astype(int).tolist()
-        with ThreadPoolExecutor(8) as ex:
-            list(ex.map(lambda k: _raster.f(q[0], q[1], len(F), W, cut[k], cut[k + 1], q[2], q[3]), range(16)))
-        T = torch.from_numpy(T).to(mm.get_torch_device()); return T.clamp(min=0).long(), torch.from_numpy(B).to(T.device), T >= 0
+        W = int(size); F, U = np.ascontiguousarray(faces, np.int32), np.ascontiguousarray(uvs, np.float32)
+        with _one:
+            if _last and _last[0] == W and np.array_equal(_last[1], F) and np.array_equal(_last[2], U):
+                r = _last[3]; _last.clear(); return r
+            T, B = np.full((W, W), -1, np.int32), np.zeros((W, W, 3), np.float32); q = [ctypes.c_void_p(a.ctypes.data) for a in (U, F, T, B)]; cut = np.linspace(0, W, 17).astype(int).tolist(); f = paint_so().raster
+            with ThreadPoolExecutor(8) as ex:
+                list(ex.map(lambda k: f(q[0], q[1], len(F), W, cut[k], cut[k + 1], q[2], q[3]), range(16)))
+            T = torch.from_numpy(T).to(mm.get_torch_device()); r = T.clamp(min=0).long(), torch.from_numpy(B).to(T.device), T >= 0; torch.cuda.current_stream().synchronize()  # 다른 줄(stream)에서도 씀
+            _last[:] = [W, F.copy(), U.copy(), r]; return r
     except Exception as e:
         print("dobj_fix raster", type(e).__name__, str(e)[:200]); return old(faces, uvs, size)
 
 
-for _node, _name, _new in (("MeshToFile3D", "save_glb", _save_glb), ("RemeshMesh", "remesh_narrow_band_dc", _remesh), ("BakeTextureFromVoxel", "_rasterize_uv_barycentric", _raster)):
+def _crossed(old, uvs, faces, near, *a):
+    """펼친 조각의 테두리가 스스로 엇갈리나: 조각 900개를 하나씩 numpy 로 보는 데 0.3초 걸리던 것"""
+    import ctypes, numpy as np
+    try:
+        q = [np.ascontiguousarray(x, t) for x, t in ((uvs, np.float64), (faces, np.int64), (near, np.int64))]; r = paint_so().crossed(*(ctypes.c_void_p(x.ctypes.data) for x in q), ctypes.c_int64(len(faces)))
+    except Exception:
+        r = -1
+    return old(uvs, faces, near, *a) if r < 0 else bool(r)
+
+
+for _node, _mod, _name, _new in (("MeshToFile3D", "", "save_glb", _save_glb), ("RemeshMesh", "", "remesh_narrow_band_dc", _remesh), ("BakeTextureFromVoxel", "", "_rasterize_uv_barycentric", _raster), ("UnwrapMesh", "_uv_param", "_uv_boundary_self_intersects", _crossed)):
     try:  # ComfyUI 는 이 파일들을 다른 모듈 이름으로 읽어서, 노드가 실제로 쓰는 쪽의 함수를 바꿔 끼운다
-        import nodes, functools
-        _g = nodes.NODE_CLASS_MAPPINGS[_node].execute.__func__.__globals__; _g[_name] = functools.partial(_new, _g[_name])
+        import functools
+        _g = nodes.NODE_CLASS_MAPPINGS[_node].execute.__func__.__globals__; _g = vars(_g[_mod]) if _mod else _g; _g[_name] = functools.partial(_new, _g[_name])
     except Exception as e:  # ComfyUI 가 바뀌어 못 끼우면 하던 대로
         print("dobj_fix", _name, type(e).__name__, str(e)[:200])
+
+
+def _on_gpu(x):
+    """노드의 결과에 GPU 텐서가 들어 있나 (모델 묶음은 텐서가 아니므로 아님)"""
+    if type(x).__module__.endswith("geometry_types"):  # MESH, VOXEL
+        x = vars(x)
+    return any(map(_on_gpu, x.values() if isinstance(x, dict) else x)) if isinstance(x, (dict, list, tuple)) else torch.is_tensor(x) and x.device.type == "cuda"
+
+
+def _clean(self):
+    now = self.active_generation()
+    for k in [k for k, e in self.cache.items() if self.used_generation.get(k, 0) < now and _on_gpu(e.outputs)]:
+        [d.pop(k, None) for d in (self.cache, self.used_generation, self.timestamps, self.children)]
+    _clean.old(self)
+
+
+try:
+    from comfy_execution.caching import RAMPressureCache
+    _clean.old, RAMPressureCache.clean_unused = RAMPressureCache.clean_unused, _clean
+except Exception as e:
+    print("dobj_fix cache", type(e).__name__, str(e)[:200])
+
+
+_big = mm.get_total_memory(mm.get_torch_device()) if torch.cuda.is_available() else 0
+
+
+def _total(dev=None, torch_total_too=False):
+    """GPU 의 크기: 안 변하므로 처음 것"""
+    return _total.old(dev, torch_total_too) if torch_total_too or getattr(dev, "type", "cuda") != "cuda" else _big
+
+
+def _room(dev=None, torch_free_too=False, ask=False):
+    """빈자리: torch 가 쓰는 만큼은 torch 에게 묻고, 나머지는 작업이 끝날 때 드라이버에 물어 둔 것"""
+    if getattr(dev, "type", "cuda") != "cuda":
+        return _room.old(dev, torch_free_too)
+    s = torch.cuda.memory_stats_as_nested_dict(); kept, used = (s[k]["all"]["current"] for k in ("reserved_bytes", "active_bytes"))
+    if ask or not _room.all:
+        _room.all = torch.cuda.mem_get_info()[0] + kept
+    return (_room.all - used, kept - used) if torch_free_too else _room.all - used
+
+
+def _drop(force=False):
+    """작업이 끝날 때마다 torch 가 들고 있던 것을 다 돌려주던 것: 20GB 넘게 비었으면 그대로 둠 (모자라면 torch 가 스스로 돌려준다)"""
+    all_, ours = _room(None, True, True)
+    if force or all_ - ours < 20e9:
+        _drop.old(force)
+
+
+_room.all = 0
+if _big > 70e9:
+    for _k, _f in (("soft_empty_cache", _drop), ("get_free_memory", _room), ("get_total_memory", _total)):
+        _f.old = getattr(mm, _k); setattr(mm, _k, _f)
+try:  # int8 계산(comfy_kitchen)이 걸음마다 드라이버에서 빌리는 임시 자리: GPU 를 기다릴 때마다 드라이버가 걷어 가지 않게
+    _cu, _dev, _pool = ctypes.CDLL("libcuda.so.1"), ctypes.c_int(), ctypes.c_void_p()
+    assert not (_cu.cuDeviceGet(ctypes.byref(_dev), 0) or _cu.cuDeviceGetDefaultMemPool(ctypes.byref(_pool), _dev) or _cu.cuMemPoolSetAttribute(_pool, 4, ctypes.byref(ctypes.c_uint64(4 << 30))))  # 4: RELEASE_THRESHOLD
+except Exception as e:
+    print("dobj_fix pool", type(e).__name__, str(e)[:200])
 
 
 class DobjFov:
@@ -101,14 +184,15 @@ class DobjFov:
 
 
 class DobjPixalCond:
-    """Pixal3D 조건 (모양용 + 색용 한 번에, 사진 1장). 공식 노드를 모양용·색용으로 두 번 쓰면 안 쓰는 해상도까지 두 번씩 만들어 7초가 걸려서, 단계마다 필요한 것만 만든다"""
+    """Pixal3D 조건 (모양용 + 색용 한 번에, 사진 1장). 공식 노드를 모양용·색용으로 두 번 쓰면 안 쓰는 해상도까지 두 번씩 만들어 7초가 걸려서, 단계마다 필요한 것만 만든다.
+    part: shape · tex 면 그쪽만 (색용은 모양 정리가 도는 사이에 만듦, handler.py 의 overlap). after: 이 값이 나온 다음에 돌게"""
     RETURN_TYPES = ("CONDITIONING",) * 4; RETURN_NAMES = ("shape+", "shape-", "tex+", "tex-"); FUNCTION = "run"; CATEGORY = "dobj"
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"clip_vision_model": ("CLIP_VISION",), "shape_image": ("IMAGE",), "tex_image": ("IMAGE",), "fov": ("FLOAT", {"default": 32.0, "min": 1.0, "max": 170.0})}}
+        return {"required": {"clip_vision_model": ("CLIP_VISION",), "shape_image": ("IMAGE",), "tex_image": ("IMAGE",), "fov": ("FLOAT", {"default": 32.0, "min": 1.0, "max": 170.0})}, "optional": {"part": ("STRING", {"default": ""}), "after": ("LATENT",)}}
 
-    def run(self, clip_vision_model, shape_image, tex_image, fov):
+    def run(self, clip_vision_model, shape_image, tex_image, fov, part="", after=None):
         import math, torch, comfy.model_management as mm
         from comfy_extras import nodes_trellis2 as nt
         dev, off = mm.get_torch_device(), mm.intermediate_device()
@@ -128,7 +212,7 @@ class DobjPixalCond:
             if not tex:
                 x["trellis2_proj_feats"] = nt.compute_stage_proj_feats(pack, "ss", dense_grid_resolution=16, batch_size=1, device=dev)
             return [[g5, dict(x, embeds=g10)]], [[torch.zeros_like(g5), dict(x, embeds=torch.zeros_like(g10))]]
-        return cond(shape_image, False) + cond(tex_image, True)
+        return (cond(shape_image, False) if part != "tex" else (None, None)) + (cond(tex_image, True) if part != "shape" else (None, None))
 
 
 class DobjPics:
@@ -143,10 +227,10 @@ class DobjPics:
     def IS_CHANGED(cls, **k):
         return float("nan")
 
-    def run(self, pic, mask, path):
+    def run(self, pic, mask, path, fov=0.0):
         import numpy as np
         a = lambda t: (t[0].float().cpu().clamp(0, 1) * 255 + 0.5).numpy().astype(np.uint8)
-        np.savez(path, pic=a(pic)[..., :3], mask=a(mask)[..., 0]); return {"ui": {"text": [path]}}
+        np.savez(path + ".tmp.npz", pic=a(pic)[..., :3], mask=a(mask)[..., 0], fov=fov); os.replace(path + ".tmp.npz", path); return {"ui": {"text": [path]}}  # 다 쓴 뒤에 이름을 바꿈: handler.py 가 만드는 도중에도 기다렸다 읽음
 
 
 class DobjPick:
@@ -203,4 +287,10 @@ class DobjTurns:
         m.set_model_sampler_calc_cond_batch_function(turn); return (m,)
 
 
+def _soft(self):
+    """그림 노드가 내놓는 PNG 는 handler.py 가 바로 읽고 지우는 임시 파일: 덜 눌러서 빨리 (칸의 값은 같음)"""
+    _soft.old(self); self.compress_level = 1
+
+
+_soft.old, nodes.SaveImage.__init__ = nodes.SaveImage.__init__, _soft
 NODE_CLASS_MAPPINGS = {"DobjFov": DobjFov, "DobjPixalCond": DobjPixalCond, "DobjPics": DobjPics, "DobjPick": DobjPick, "DobjTurns": DobjTurns}
