@@ -339,7 +339,8 @@ def fill(b, sides, text, seed):
     src = Image.new("RGB", (W, H), (128, 128, 128)); src.paste(im.resize((iw, ih), Image.LANCZOS), (x0, y0))
     def keep(d):  # 원 사진을 쓸 곳: 늘린 쪽 가장자리는 d px 안쪽부터 (그 띠는 새로 그려 경계를 잇음)
         m = Image.new("L", (W, H), 0); m.paste(255, (x0 + d * (p["left"] > 0), y0 + d * (p["top"] > 0), x0 + iw - d * (p["right"] > 0), y0 + ih - d * (p["bottom"] > 0))); return m
-    stem = f"dobj_{uuid.uuid4().hex[:10]}_fill"; rgba = src.copy(); rgba.putalpha(keep(24)); rgba.save(f"/comfyui/input/{stem}.png", compress_level=1)
+    B = max(32, round(min(iw, ih) * .08))  # 경계 띠: 이 폭만큼 원 사진 안쪽까지 다시 그려 이어 그리게 하고, 그 띠 안에서 천천히 원 사진으로 넘어감
+    stem = f"dobj_{uuid.uuid4().hex[:10]}_fill"; rgba = src.copy(); rgba.putalpha(keep(B)); rgba.save(f"/comfyui/input/{stem}.png", compress_level=1)
     wf = copy.deepcopy(WF["images"])
     for i in ("90", "91", "57:13"):
         wf.pop(i, None)
@@ -351,13 +352,25 @@ def fill(b, sides, text, seed):
     for kind, v, *_ in run(wf, 600):
         if kind == "done":
             gen = Image.open(io.BytesIO(view(v["9"]["images"][0]))).convert("RGB").resize((W, H), Image.LANCZOS)
-    mix = ImageChops.invert(keep(12)).filter(ImageFilter.GaussianBlur(6))   # 원 사진은 안쪽 12px 부터 그대로
-    out = io.BytesIO(); Image.composite(gen, src, mix).save(out, "JPEG", quality=92)
+    # 색 잇기: 경계 띠에서 원 사진과 새 그림의 밝기·색 차이(뚭갠 것)를 재서 새 그림에 더하되, 원 사진에서 멀어질수록 없앤다.
+    # 그러면 털 색·조명이 경계에서 끊기지 않고 이어짐. 넘어가는 것도 띠 폭 전체에 걸쳐 고르게(매끄러운 계단)
+    import numpy as np
+    from scipy.ndimage import gaussian_filter, distance_transform_edt
+    f32 = np.float32; S, G = np.asarray(src, f32), np.asarray(gen, f32); inside = np.asarray(keep(0)) > 0
+    band = inside & ~(np.asarray(keep(B)) > 0); s = B * .75
+    g = lambda x: gaussian_filter(x[::4, ::4], s / 4, truncate=12)  # 넓게 퍼져 늘린 쪽 깊이까지 닿게. 느린 변화라 1/4 로 재고 키움(6초 -> 0.3초)
+    d = np.stack([g((S[..., c] - G[..., c]) * band) for c in range(3)], -1) / (g(band.astype(f32))[..., None] + 1e-6)
+    D = np.asarray(Image.fromarray(np.clip(d + 128, 0, 255).astype(np.uint8)).resize((W, H), Image.BILINEAR), f32) - 128
+    out_d = distance_transform_edt(~inside).astype(f32); fade = np.exp(-out_d / (B * 2.5))[..., None]
+    G = G + D * np.where(inside[..., None], 1, fade)
+    t = np.clip(distance_transform_edt(inside).astype(f32) / B, 0, 1); a = (t * t * (3 - 2 * t))[..., None]   # 띠 안에서 0 -> 1 부드럽게
+    a = np.where(inside[..., None], a, 0); mixed = S * a + G * (1 - a)
+    out = io.BytesIO(); Image.fromarray(np.clip(mixed + .5, 0, 255).astype(np.uint8)).save(out, "JPEG", quality=94)
     return out.getvalue(), math.hypot(W, H) / math.hypot(iw, ih)
 
 
 FILL_TEXT = ("A realistic photo of the same {pet}, the whole body fully visible from head to tail, all legs and paws complete, "
-             "standing naturally on the ground, same fur colors and markings, natural light, nothing cropped")
+             "standing naturally on the ground, same fur colors and markings, the same background and lighting continuing, nothing cropped")
 
 
 def fill_in(inp):
