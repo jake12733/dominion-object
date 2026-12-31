@@ -1,6 +1,7 @@
 # Dominion Object 서버리스 워커 (RunPod). 글 -> 그림 후보 -> (고른 그림/사진) -> 텍스처 입힌 3D GLB, 그리고 글 -> 배경 장면
 # 입력 {"mode":"warm","heat":["images","model","views"]} | {"mode":"images","prompt":"...","count":4} | {"mode":"model","image":"<base64>","quality":"fast|high","pack":"meshopt"}
 #      | {"mode":"scene","prompt":"...","quality":"fast|high"}
+#      | model/fill 에 "fill":{"bottom":0.6,...},"fill_pet":"dog" 을 주면 잘린 사진의 모자란 쪽을 먼저 그려 채움
 # 결과는 /stream 으로 조각조각 보낸다(한 조각 1MB 제한, /run 결과 10MB 제한 때문)
 import math, runpod, json, time, os, io, re, sys, copy, glob, base64, random, struct, uuid, shutil, ctypes, queue, secrets, tempfile, subprocess, threading, http.server, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -321,6 +322,55 @@ def images(inp):
     t = time.time(); text2, pics, slow = draw(text, n, seed)
     yield {"type": "prompt", "text": text2, "seed": seed, "secs": round(time.time() - t, 1), "slow": slow}
     yield from _pp_threads(lambda x: {"type": "image", "i": x[0], "n": len(pics), "jpg": base64.b64encode(jpeg(x[1])).decode()}, enumerate(pics))
+
+
+# ---- 잘린 사진 채우기 (2026-12-31 펫스타웨이 노을 언덕) --------------------------------------------
+# 반려동물 사진이 가슴·다리에서 잘려 있으면 3D 가 반신(바닥이 납작하게 잘린 모양)으로 나온다. 모자란 쪽만 늘려 그림 모델(Z-Image-Turbo, 글→그림과 같은 것)로
+# 그 부분만 그리고(SetLatentNoiseMask, 원 사진 쪽은 걸음마다 원래 것으로 되돌림), 원 사진 픽셀은 다시 그대로 덮는다(경계 24px 만 섞음). 새 모델 없음
+
+def fill(b, sides, text, seed):
+    """사진(base64) + 늘릴 비율 {top,bottom,left,right}(원 크기 대비 0~1) -> (채운 JPEG bytes, 늘린 배율)"""
+    from PIL import ImageFilter, ImageChops
+    im = Image.open(io.BytesIO(base64.b64decode(b.split(",")[-1]))).convert("RGB"); w, h = im.size
+    p = {k: max(0., min(1., float((sides or {}).get(k) or 0))) for k in ("top", "bottom", "left", "right")}
+    W0, H0 = w * (1 + p["left"] + p["right"]), h * (1 + p["top"] + p["bottom"]); k = math.sqrt(1048576 / (W0 * H0))  # 그림 모델이 잘 그리는 1M 화소
+    W, H = max(256, round(W0 * k / 16) * 16), max(256, round(H0 * k / 16) * 16); iw, ih = round(w * k), round(h * k)
+    x0, y0 = round(p["left"] * w * k), round(p["top"] * h * k); x0, y0 = min(x0, W - iw), min(y0, H - ih)
+    src = Image.new("RGB", (W, H), (128, 128, 128)); src.paste(im.resize((iw, ih), Image.LANCZOS), (x0, y0))
+    def keep(d):  # 원 사진을 쓸 곳: 늘린 쪽 가장자리는 d px 안쪽부터 (그 띠는 새로 그려 경계를 잇음)
+        m = Image.new("L", (W, H), 0); m.paste(255, (x0 + d * (p["left"] > 0), y0 + d * (p["top"] > 0), x0 + iw - d * (p["right"] > 0), y0 + ih - d * (p["bottom"] > 0))); return m
+    stem = f"dobj_{uuid.uuid4().hex[:10]}_fill"; rgba = src.copy(); rgba.putalpha(keep(24)); rgba.save(f"/comfyui/input/{stem}.png", compress_level=1)
+    wf = copy.deepcopy(WF["images"])
+    for i in ("90", "91", "57:13"):
+        wf.pop(i, None)
+    wf["57:27"]["inputs"]["text"] = text
+    wf["f1"] = {"class_type": "LoadImage", "inputs": {"image": stem + ".png"}}             # 투명한 곳이 MASK(1)
+    wf["f2"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["f1", 0], "vae": ["57:29", 0]}}
+    wf["f3"] = {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["f2", 0], "mask": ["f1", 1]}}
+    wf["57:3"]["inputs"].update(latent_image=["f3", 0], seed=seed)
+    for kind, v, *_ in run(wf, 600):
+        if kind == "done":
+            gen = Image.open(io.BytesIO(view(v["9"]["images"][0]))).convert("RGB").resize((W, H), Image.LANCZOS)
+    mix = ImageChops.invert(keep(12)).filter(ImageFilter.GaussianBlur(6))   # 원 사진은 안쪽 12px 부터 그대로
+    out = io.BytesIO(); Image.composite(gen, src, mix).save(out, "JPEG", quality=92)
+    return out.getvalue(), math.hypot(W, H) / math.hypot(iw, ih)
+
+
+FILL_TEXT = ("A realistic photo of the same {pet}, the whole body fully visible from head to tail, all legs and paws complete, "
+             "standing naturally on the ground, same fur colors and markings, natural light, nothing cropped")
+
+
+def fill_in(inp):
+    """inp.fill 이 있으면 사진을 채워 바꿔 둔다(model 모드 앞에서). 화각(f35)도 늘린 만큼 넓힘"""
+    f = inp.get("fill")
+    if not isinstance(f, dict) or not any(f.get(k) for k in ("top", "bottom", "left", "right")):
+        return None
+    pet = re.sub(r"[^A-Za-z ,'-]", "", str(inp.get("fill_pet") or "pet"))[:60] or "pet"
+    t = time.time(); jpg, s = fill(inp["image"], f, FILL_TEXT.format(pet=pet), int(inp.get("seed") or random.randrange(1, 2 ** 31)))
+    inp["image"] = base64.b64encode(jpg).decode()
+    if isinstance(inp.get("f35"), (int, float)) and inp["f35"]:
+        inp["f35"] = inp["f35"] / s
+    return {"type": "filled", "secs": round(time.time() - t, 1), "jpg": base64.b64encode(jpeg(jpg, 80)).decode()}
 
 
 # ---- 사진 맞춰 입히기 (2026-12-30) ---------------------------------------------------------
@@ -1151,7 +1201,15 @@ def _run(job):
         elif mode == "images":
             yield from at_once(job, lambda send: images(inp))
         elif mode == "model":
+            if isinstance(inp.get("fill"), dict):
+                yield {"type": "stage", "name": "사진 잘린 곳 채우는 중"}
+                done = fill_in(inp)
+                if done:
+                    yield done
             yield from at_once(job, lambda send: ahead(model(inp, send)))
+        elif mode == "fill":  # 채운 사진만 (확인용)
+            yield {"type": "stage", "name": "사진 잘린 곳 채우는 중"}
+            yield fill_in(inp) or {"type": "error", "message": "fill 이 비었습니다"}
         elif mode == "scene":
             yield from at_once(job, lambda send: scene(inp))
         else:
